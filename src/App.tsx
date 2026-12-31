@@ -1,0 +1,583 @@
+import { useEffect, useState } from 'react';
+import { Download, Menu, Plus } from 'lucide-react';
+import type {
+  ChannelConfig,
+  Episode,
+  Pillar,
+  Stage01Data,
+  Stage02Data,
+  Stage03Data,
+  Stage04Data,
+  Stage05Data,
+  Stage06Data,
+  StudioView,
+  StudioWorkspace,
+} from './types/studio';
+import { createNewEpisode, DEFAULT_WORKSPACE } from './lib/defaults';
+import { loadWorkspace, saveWorkspace } from './lib/storage';
+import { runDeterministicAudit } from './lib/engines';
+import { buildEpisodeMarkdownPackage, downloadTextFile, slugify } from './lib/exporter';
+import { Sidebar } from './components/Sidebar';
+import { OverviewView } from './components/OverviewView';
+import { IntakeView } from './components/IntakeView';
+import { SettingsView } from './components/SettingsView';
+import { Stage01View } from './components/Stage01View';
+import { Stage02View } from './components/Stage02View';
+import { Stage03View } from './components/Stage03View';
+import { Stage04View } from './components/Stage04View';
+import { Stage05View } from './components/Stage05View';
+import { Stage06View } from './components/Stage06View';
+import { PlaybookView } from './components/PlaybookView';
+
+const VIEW_LABELS: Record<StudioView, string> = {
+  overview: 'Episodes Desk',
+  intake: '00. Intake & Files',
+  stage01: '01. Research & Story',
+  stage02: '02. Script & Lock',
+  stage03: '03. Visuals & Prompts',
+  stage04: '04. Audio & DaVinci',
+  stage05: '05. Publishing Pack',
+  stage06: '06. Quality Gates',
+  playbook: 'Playbook v2.0',
+  settings: 'Channel Settings',
+};
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const payload = await res.json().catch(() => ({ error: 'Invalid server response.' }));
+  if (!res.ok) {
+    throw new Error(String(payload?.error || `Request failed (${res.status})`));
+  }
+  return payload as T;
+}
+
+export default function App() {
+  const [workspace, setWorkspace] = useState<StudioWorkspace>(() => loadWorkspace());
+  const [activeView, setActiveView] = useState<StudioView>('overview');
+  const [storageBytes, setStorageBytes] = useState(0);
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [busySceneId, setBusySceneId] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState('');
+  const [toast, setToast] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? '' : prev));
+    }, 2800);
+  };
+
+  useEffect(() => {
+    const result = saveWorkspace(workspace);
+    setStorageBytes(result.bytesUsed);
+    if (!result.ok && result.error) {
+      setErrorBanner(`Local storage warning: ${result.error}`);
+    }
+  }, [workspace]);
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d) => setHasGeminiKey(Boolean(d?.hasGeminiKey)))
+      .catch(() => setHasGeminiKey(null));
+  }, []);
+
+  const activeEpisode =
+    workspace.episodes.find((e) => e.id === workspace.activeEpisodeId) ||
+    workspace.episodes[0] ||
+    null;
+
+  const updateConfig = (config: ChannelConfig) => {
+    setWorkspace((prev) => ({ ...prev, config }));
+  };
+
+  const updateActiveEpisode = (patch: Partial<Episode>) => {
+    if (!activeEpisode) return;
+    setWorkspace((prev) => ({
+      ...prev,
+      episodes: prev.episodes.map((ep) =>
+        ep.id === activeEpisode.id
+          ? { ...ep, ...patch, updatedAt: new Date().toISOString() }
+          : ep
+      ),
+    }));
+  };
+
+  const handleCreateEpisode = (input: {
+    episodeNumber: number;
+    title: string;
+    pillar: Pillar;
+    targetAudienceProblem: string;
+    dateRangeCutoff: string;
+    entityScope: string;
+    constraints: string;
+  }) => {
+    const ep = createNewEpisode(input);
+    setWorkspace((prev) => ({
+      ...prev,
+      episodes: [ep, ...prev.episodes],
+      activeEpisodeId: ep.id,
+    }));
+    setActiveView('intake');
+    notify(`Created EP${String(ep.episodeNumber).padStart(2, '0')}`);
+  };
+
+  const handleDeleteEpisode = (id: string) => {
+    setWorkspace((prev) => {
+      const remaining = prev.episodes.filter((e) => e.id !== id);
+      const nextActive =
+        prev.activeEpisodeId === id ? remaining[0]?.id || null : prev.activeEpisodeId;
+      return { ...prev, episodes: remaining, activeEpisodeId: nextActive };
+    });
+    if (activeEpisode?.id === id) setActiveView('overview');
+    notify('Episode removed from local storage');
+  };
+
+  const handleExportWorkspaceJson = () => {
+    downloadTextFile(
+      `hinglish_studio_backup_${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(workspace, null, 2),
+      'application/json;charset=utf-8'
+    );
+    notify('Exported workspace JSON backup');
+  };
+
+  const handleImportWorkspaceJson = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as StudioWorkspace;
+      if (!parsed || !Array.isArray(parsed.episodes) || !parsed.config) {
+        throw new Error('Invalid Studio backup format.');
+      }
+      setWorkspace({
+        ...DEFAULT_WORKSPACE,
+        ...parsed,
+        config: { ...DEFAULT_WORKSPACE.config, ...parsed.config },
+      });
+      notify(`Imported ${parsed.episodes.length} episode(s)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to import JSON backup.');
+    }
+  };
+
+  const handleExportActiveEpisodeMd = () => {
+    if (!activeEpisode) return;
+    const audit = runDeterministicAudit(activeEpisode, workspace.config);
+    const md = buildEpisodeMarkdownPackage(activeEpisode, workspace.config, audit);
+    downloadTextFile(
+      `EP${String(activeEpisode.episodeNumber).padStart(2, '0')}_${slugify(activeEpisode.title)}.md`,
+      md
+    );
+    notify('Downloaded full episode Markdown package');
+  };
+
+  // --- Stage API Runners ---
+  const runStage01 = async () => {
+    if (!activeEpisode) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const stage01 = await postJson<Stage01Data>('/api/studio/research', {
+        episode: activeEpisode,
+        config: workspace.config,
+        sources: activeEpisode.sources,
+      });
+      updateActiveEpisode({ stage01 });
+      setActiveView('stage01');
+      notify(`Stage 01 complete (${stage01.claims.length} claims)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Stage 01 failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runStage02 = async () => {
+    if (!activeEpisode?.stage01) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const stage02 = await postJson<Stage02Data>('/api/studio/script', {
+        episode: activeEpisode,
+        config: workspace.config,
+        stage01: activeEpisode.stage01,
+      });
+      updateActiveEpisode({ stage02 });
+      setActiveView('stage02');
+      notify(`Stage 02 draft generated (${stage02.scenes.length} scenes)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Stage 02 failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runRetentionPass = async (customFeedback: string) => {
+    if (!activeEpisode?.stage02) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const polished = await postJson<Stage02Data>('/api/studio/script-polish', {
+        episode: activeEpisode,
+        config: workspace.config,
+        stage01: activeEpisode.stage01,
+        stage02: activeEpisode.stage02,
+        customFeedback,
+      });
+      updateActiveEpisode({ stage02: polished });
+      notify(`Retention pass complete (${polished.scriptVersion})`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Retention pass failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runVisualBible = async () => {
+    if (!activeEpisode?.stage02) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const stage03 = await postJson<Stage03Data>('/api/studio/visuals-bible', {
+        episode: activeEpisode,
+        config: workspace.config,
+        stage02: activeEpisode.stage02,
+      });
+      updateActiveEpisode({ stage03 });
+      setActiveView('stage03');
+      notify('Visual Bible generated — now batch scenes for prompts');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Visual Bible generation failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runScenePrompts = async (sceneId: string) => {
+    if (!activeEpisode?.stage02 || !activeEpisode?.stage03) return;
+    const scene = activeEpisode.stage02.scenes.find((s) => s.sceneId === sceneId);
+    if (!scene) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    setBusySceneId(sceneId);
+    try {
+      const res = await postJson<{ prompts: Stage03Data['imagePrompts'] }>('/api/studio/visuals-scene', {
+        episode: activeEpisode,
+        config: workspace.config,
+        scene,
+        styleBible: activeEpisode.stage03.styleBible,
+        characters: activeEpisode.stage03.characters,
+        locationsAndProps: activeEpisode.stage03.locationsAndProps,
+      });
+      setWorkspace((prev) => ({
+        ...prev,
+        episodes: prev.episodes.map((ep) => {
+          if (ep.id !== activeEpisode.id || !ep.stage03) return ep;
+          const others = ep.stage03.imagePrompts.filter((p) => p.sceneId !== sceneId);
+          const merged = [...others, ...(res.prompts || [])].sort((a, b) =>
+            a.imageId.localeCompare(b.imageId)
+          );
+          return {
+            ...ep,
+            updatedAt: new Date().toISOString(),
+            stage03: {
+              ...ep.stage03,
+              sourceScriptVersion: ep.stage02?.scriptVersion || ep.stage03.sourceScriptVersion,
+              imagePrompts: merged,
+            },
+          };
+        }),
+      }));
+      notify(`${sceneId}: generated ${res.prompts?.length || 0} prompt(s)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : `Failed generating ${sceneId}.`);
+    } finally {
+      setBusySceneId(null);
+      setIsBusy(false);
+    }
+  };
+
+  const runAllMissingScenes = async () => {
+    if (!activeEpisode?.stage02 || !activeEpisode?.stage03) return;
+    const missing = activeEpisode.stage02.scenes.filter(
+      (s) => !activeEpisode.stage03!.imagePrompts.some((p) => p.sceneId === s.sceneId)
+    );
+    for (const s of missing) {
+      // eslint-disable-next-line no-await-in-loop
+      await runScenePrompts(s.sceneId);
+    }
+  };
+
+  const runStage04 = async () => {
+    if (!activeEpisode?.stage02 || !activeEpisode?.stage03) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const stage04 = await postJson<Stage04Data>('/api/studio/production', {
+        episode: activeEpisode,
+        config: workspace.config,
+        stage01: activeEpisode.stage01,
+        stage02: activeEpisode.stage02,
+        stage03: activeEpisode.stage03,
+      });
+      updateActiveEpisode({ stage04 });
+      setActiveView('stage04');
+      notify(`Stage 04 ready (${stage04.placementRows.length} placements)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Stage 04 failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runStage05 = async () => {
+    if (!activeEpisode?.stage01 || !activeEpisode?.stage02) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const stage05 = await postJson<Stage05Data>('/api/studio/publishing', {
+        episode: activeEpisode,
+        config: workspace.config,
+        stage01: activeEpisode.stage01,
+        stage02: activeEpisode.stage02,
+      });
+      updateActiveEpisode({ stage05 });
+      setActiveView('stage05');
+      notify('Stage 05 publishing package generated');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Stage 05 failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runAiAudit = async () => {
+    if (!activeEpisode) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const det = runDeterministicAudit(activeEpisode, workspace.config);
+      const stage06 = await postJson<Stage06Data>('/api/studio/audit', {
+        episode: activeEpisode,
+        config: workspace.config,
+        deterministicSummary: det.checks.filter((c) => c.method === 'programmatic'),
+      });
+      updateActiveEpisode({ stage06 });
+      notify('Independent AI editorial review completed');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'AI audit failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] text-[#0F172A]">
+      <Sidebar
+        activeView={activeView}
+        onSelectView={setActiveView}
+        episodes={workspace.episodes}
+        activeEpisode={activeEpisode}
+        onSelectEpisode={(id) => {
+          setWorkspace((prev) => ({ ...prev, activeEpisodeId: id }));
+          if (activeView === 'overview') setActiveView('intake');
+        }}
+        storageBytes={storageBytes}
+        isOpenMobile={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="lg:pl-[264px] min-h-screen flex flex-col">
+        {/* Clean Minimal Single-Row Top Bar */}
+        <header className="sticky top-0 z-20 h-14 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="p-1.5 text-slate-600 hover:text-slate-900 lg:hidden cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="text-xs text-slate-500 flex items-center gap-2 min-w-0 truncate">
+              <span className="font-medium text-slate-900 whitespace-nowrap">{VIEW_LABELS[activeView]}</span>
+              {activeEpisode &&
+                activeView !== 'overview' &&
+                activeView !== 'playbook' &&
+                activeView !== 'settings' && (
+                  <>
+                    <span className="text-slate-300">/</span>
+                    <span className="truncate font-mono text-slate-600">
+                      EP{String(activeEpisode.episodeNumber).padStart(2, '0')} · {activeEpisode.title}
+                    </span>
+                  </>
+                )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {activeEpisode && (
+              <button
+                type="button"
+                onClick={handleExportActiveEpisodeMd}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export Episode</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveView('overview')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Episodes</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Error Alert */}
+        {errorBanner && (
+          <div className="mx-4 lg:mx-8 mt-4 px-4 py-3 bg-[#FEF2F2] border border-[#FECACA] rounded-md text-xs text-[#991B1B] flex items-center justify-between gap-4">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner('')}
+              className="font-semibold underline whitespace-nowrap cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Active View */}
+        <main className="flex-1 p-4 md:p-6 lg:p-8">
+          {activeView === 'overview' && (
+            <OverviewView
+              config={workspace.config}
+              episodes={workspace.episodes}
+              hasGeminiKey={hasGeminiKey}
+              onCreateEpisode={handleCreateEpisode}
+              onOpenEpisode={(id, view = 'intake') => {
+                setWorkspace((prev) => ({ ...prev, activeEpisodeId: id }));
+                setActiveView(view);
+              }}
+              onDeleteEpisode={handleDeleteEpisode}
+              onExportWorkspaceJson={handleExportWorkspaceJson}
+              onImportWorkspaceJson={(file) => void handleImportWorkspaceJson(file)}
+              onOpenPlaybook={() => setActiveView('playbook')}
+              onOpenSettings={() => setActiveView('settings')}
+            />
+          )}
+
+          {activeView === 'intake' && activeEpisode && (
+            <IntakeView
+              episode={activeEpisode}
+              onUpdateEpisode={updateActiveEpisode}
+              onRunStage01={() => void runStage01()}
+              onGoStage01={() => setActiveView('stage01')}
+              isBusy={isBusy}
+            />
+          )}
+
+          {activeView === 'stage01' && activeEpisode && (
+            <Stage01View
+              episode={activeEpisode}
+              isBusy={isBusy}
+              onRunStage01={() => void runStage01()}
+              onUpdateStage01={(stage01) => updateActiveEpisode({ stage01 })}
+              onGoStage02={() => setActiveView('stage02')}
+            />
+          )}
+
+          {activeView === 'stage02' && activeEpisode && (
+            <Stage02View
+              episode={activeEpisode}
+              config={workspace.config}
+              isBusy={isBusy}
+              onRunStage02={() => void runStage02()}
+              onRunRetentionPass={(feedback) => void runRetentionPass(feedback)}
+              onUpdateStage02={(stage02) => updateActiveEpisode({ stage02 })}
+              onGoStage03={() => setActiveView('stage03')}
+            />
+          )}
+
+          {activeView === 'stage03' && activeEpisode && (
+            <Stage03View
+              episode={activeEpisode}
+              config={workspace.config}
+              isBusy={isBusy}
+              busySceneId={busySceneId}
+              onRunBible={() => void runVisualBible()}
+              onRunScenePrompts={(sceneId) => void runScenePrompts(sceneId)}
+              onRunAllMissingScenes={() => void runAllMissingScenes()}
+              onUpdateStage03={(stage03) => updateActiveEpisode({ stage03 })}
+              onGoStage04={() => setActiveView('stage04')}
+            />
+          )}
+
+          {activeView === 'stage04' && activeEpisode && (
+            <Stage04View
+              episode={activeEpisode}
+              config={workspace.config}
+              isBusy={isBusy}
+              onRunStage04={() => void runStage04()}
+              onUpdateStage04={(stage04) => updateActiveEpisode({ stage04 })}
+              onGoStage05={() => setActiveView('stage05')}
+            />
+          )}
+
+          {activeView === 'stage05' && activeEpisode && (
+            <Stage05View
+              episode={activeEpisode}
+              isBusy={isBusy}
+              onRunStage05={() => void runStage05()}
+              onUpdateStage05={(stage05) => updateActiveEpisode({ stage05 })}
+              onGoStage06={() => setActiveView('stage06')}
+            />
+          )}
+
+          {activeView === 'stage06' && activeEpisode && (
+            <Stage06View
+              episode={activeEpisode}
+              config={workspace.config}
+              isBusy={isBusy}
+              onRunAiAudit={() => void runAiAudit()}
+              onExportMarkdown={handleExportActiveEpisodeMd}
+              onJumpToStage={setActiveView}
+            />
+          )}
+
+          {activeView === 'playbook' && (
+            <PlaybookView
+              config={workspace.config}
+              onOpenSettings={() => setActiveView('settings')}
+            />
+          )}
+
+          {activeView === 'settings' && (
+            <SettingsView
+              config={workspace.config}
+              onChangeConfig={updateConfig}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Subtle Toast */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-md shadow-md">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
