@@ -2216,6 +2216,188 @@ function resolveSafeAssetPath(
   };
 }
 
+interface UrlManifestEntry {
+  itemId: string;
+  kind: 'images' | 'videos' | 'audio';
+  fileName: string;
+  subFolder: string;
+  storagePath: string;
+  localPath?: string;
+  url: string;
+  model?: string;
+  savedAt: string;
+}
+
+interface EpisodeUrlManifest {
+  episodeFolder: string;
+  updatedAt: string;
+  assets: Record<string, UrlManifestEntry>;
+}
+
+function getUrlManifestPath(episodeFolder: string): string | null {
+  if (!isSafePathSegment(episodeFolder)) return null;
+  const full = path.resolve(ASSETS_ROOT, episodeFolder, 'asset_urls.json');
+  if (!full.startsWith(ASSETS_ROOT + path.sep)) return null;
+  return full;
+}
+
+async function readEpisodeUrlManifest(episodeFolder: string): Promise<EpisodeUrlManifest> {
+  const manifestPath = getUrlManifestPath(episodeFolder);
+  if (!manifestPath || !fs.existsSync(manifestPath)) {
+    return { episodeFolder, updatedAt: new Date().toISOString(), assets: {} };
+  }
+  try {
+    const raw = await fs.promises.readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<EpisodeUrlManifest>;
+    return {
+      episodeFolder,
+      updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+      assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : {},
+    };
+  } catch {
+    return { episodeFolder, updatedAt: new Date().toISOString(), assets: {} };
+  }
+}
+
+async function writeEpisodeUrlManifest(episodeFolder: string, manifest: EpisodeUrlManifest): Promise<void> {
+  const manifestPath = getUrlManifestPath(episodeFolder);
+  if (!manifestPath) return;
+  await fs.promises.mkdir(path.dirname(manifestPath), { recursive: true });
+  const tmpPath = `${manifestPath}.tmp`;
+  await fs.promises.writeFile(
+    tmpPath,
+    JSON.stringify({ ...manifest, episodeFolder, updatedAt: new Date().toISOString() }, null, 2),
+    'utf8'
+  );
+  await fs.promises.rename(tmpPath, manifestPath);
+}
+
+async function upsertEpisodeUrlEntry(entry: UrlManifestEntry, episodeFolder: string): Promise<void> {
+  const manifest = await readEpisodeUrlManifest(episodeFolder);
+  const key = `${entry.subFolder}/${entry.fileName}`;
+  manifest.assets[key] = entry;
+  await writeEpisodeUrlManifest(episodeFolder, manifest);
+}
+
+function inferSubFolder(
+  kind: 'images' | 'videos' | 'audio',
+  itemId: string,
+  localPath?: string
+): string {
+  if (typeof localPath === 'string' && localPath.startsWith('/api/assets/')) {
+    const parts = localPath.split('/').filter(Boolean);
+    if (parts.length >= 5 && ALLOWED_SUBFOLDERS.has(decodeURIComponent(parts[3]))) {
+      return decodeURIComponent(parts[3]);
+    }
+  }
+  if (kind === 'videos') return '03b_Animation_Clips';
+  if (kind === 'audio') return '04_Voiceover_Audio';
+  if (itemId === 'STYLE_REF' || /^(?:C|L|P)\d+$/i.test(itemId)) return '03_Visual_Bible';
+  if (itemId.startsWith('THUMB_')) return '05_Thumbnails';
+  return '03_Scene_Images';
+}
+
+async function syncWorkspaceUrlManifests(workspaceBody: Record<string, unknown>): Promise<void> {
+  const episodes = Array.isArray(workspaceBody.episodes) ? workspaceBody.episodes : [];
+  for (const epRaw of episodes) {
+    if (!epRaw || typeof epRaw !== 'object') continue;
+    const ep = epRaw as Record<string, unknown>;
+    const epNum = Number(ep.episodeNumber || 1);
+    const episodeFolder = `EP${String(Number.isFinite(epNum) ? epNum : 1).padStart(2, '0')}`;
+    const existing = await readEpisodeUrlManifest(episodeFolder);
+    const nextAssets: Record<string, UrlManifestEntry> = {};
+
+    const genAssets = (ep.generatedAssets || {}) as Record<string, Record<string, Record<string, unknown>>>;
+    for (const kind of ['images', 'videos', 'audio'] as const) {
+      const bucket = genAssets[kind];
+      if (!bucket || typeof bucket !== 'object') continue;
+      for (const [itemId, asset] of Object.entries(bucket)) {
+        if (!asset || typeof asset !== 'object') continue;
+        const url = typeof asset.url === 'string' ? asset.url.trim() : '';
+        if (!/^https?:\/\//i.test(url)) continue;
+        const localPath = typeof asset.localPath === 'string' ? asset.localPath : undefined;
+        const subFolder = inferSubFolder(kind, itemId, localPath);
+        const fileName =
+          typeof asset.fileName === 'string' && asset.fileName.trim()
+            ? asset.fileName.trim()
+            : itemId;
+        const key = `${subFolder}/${fileName}`;
+        nextAssets[key] = {
+          itemId,
+          kind,
+          fileName,
+          subFolder,
+          storagePath: `generated_assets/${episodeFolder}/${subFolder}/${fileName}`,
+          ...(localPath ? { localPath } : {}),
+          url,
+          model: typeof asset.model === 'string' ? asset.model : undefined,
+          savedAt:
+            existing.assets[key]?.url === url && existing.assets[key]?.savedAt
+              ? existing.assets[key].savedAt
+              : String(asset.updatedAt || new Date().toISOString()),
+        };
+      }
+    }
+
+    if (Object.keys(nextAssets).length > 0 || Object.keys(existing.assets).length > 0) {
+      await writeEpisodeUrlManifest(episodeFolder, {
+        episodeFolder,
+        updatedAt: new Date().toISOString(),
+        assets: nextAssets,
+      });
+    }
+  }
+}
+
+async function isRemoteUrlExpired(rawUrl: string): Promise<{ expired: boolean; reason?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { expired: true, reason: 'Unsupported URL protocol' };
+    }
+  } catch {
+    return { expired: true, reason: 'Invalid URL' };
+  }
+
+  // Fast query-param expiry check for presigned CDN URLs
+  const sp = parsed.searchParams;
+  const expiresSec = Number(sp.get('Expires') || sp.get('X-Oss-Expires') || '');
+  if (Number.isFinite(expiresSec) && expiresSec > 1_000_000_000 && expiresSec * 1000 < Date.now() - 5000) {
+    return { expired: true, reason: 'Signed link timestamp expired' };
+  }
+  const amzDate = sp.get('X-Amz-Date');
+  const amzExpires = Number(sp.get('X-Amz-Expires') || '');
+  if (amzDate && Number.isFinite(amzExpires) && /^\d{8}T\d{6}Z$/.test(amzDate)) {
+    const iso = `${amzDate.slice(0, 4)}-${amzDate.slice(4, 6)}-${amzDate.slice(6, 8)}T${amzDate.slice(9, 11)}:${amzDate.slice(11, 13)}:${amzDate.slice(13, 15)}Z`;
+    const startMs = Date.parse(iso);
+    if (Number.isFinite(startMs) && startMs + amzExpires * 1000 < Date.now() - 5000) {
+      return { expired: true, reason: 'Presigned S3 link expired' };
+    }
+  }
+
+  try {
+    let resp = await fetch(parsed.toString(), {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(6000),
+    });
+    if (resp.status === 405 || resp.status === 501) {
+      resp = await fetch(parsed.toString(), {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        signal: AbortSignal.timeout(6000),
+      });
+    }
+    if (resp.status === 403 || resp.status === 404 || resp.status === 410 || (resp.status >= 400 && resp.status < 500 && resp.status !== 408 && resp.status !== 429)) {
+      return { expired: true, reason: `HTTP ${resp.status}` };
+    }
+    return { expired: false };
+  } catch {
+    // Do not treat offline/transient network timeout as URL expiration
+    return { expired: false };
+  }
+}
+
 async function archiveRemoteMediaToDisk(
   remoteUrl: string,
   episodeFolder: string,
@@ -2240,6 +2422,25 @@ async function archiveRemoteMediaToDisk(
   const arrBuf = await resp.arrayBuffer();
   await fs.promises.mkdir(path.dirname(safeTarget.fullPath), { recursive: true });
   await fs.promises.writeFile(safeTarget.fullPath, Buffer.from(arrBuf));
+  const kind: 'images' | 'videos' | 'audio' =
+    subFolder === '03b_Animation_Clips'
+      ? 'videos'
+      : subFolder === '04_Voiceover_Audio'
+        ? 'audio'
+        : 'images';
+  await upsertEpisodeUrlEntry(
+    {
+      itemId: fileName.split('_')[0] || fileName,
+      kind,
+      fileName,
+      subFolder,
+      storagePath: `generated_assets/${episodeFolder}/${subFolder}/${fileName}`,
+      localPath: safeTarget.publicPath,
+      url: parsedUrl.toString(),
+      savedAt: new Date().toISOString(),
+    },
+    episodeFolder
+  );
   return { localPath: safeTarget.publicPath, fileName };
 }
 
@@ -2345,7 +2546,88 @@ app.post('/api/workspace', async (req: Request, res: Response) => {
     const tmpFile = `${WORKSPACE_DISK_FILE}.tmp`;
     await fs.promises.writeFile(tmpFile, JSON.stringify(body, null, 2), 'utf8');
     await fs.promises.rename(tmpFile, WORKSPACE_DISK_FILE);
+    await syncWorkspaceUrlManifests(body as Record<string, unknown>);
     res.json({ ok: true, filePath: 'generated_assets/studio_workspace.json' });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/assets/verify-urls', async (req: Request, res: Response) => {
+  try {
+    const rawChecks = Array.isArray(req.body?.checks) ? req.body.checks : [];
+    interface CheckInput {
+      episodeId?: string;
+      episodeFolder: string;
+      kind: 'images' | 'videos' | 'audio';
+      itemId: string;
+      fileName?: string;
+      url: string;
+    }
+    const checks: CheckInput[] = [];
+    for (const item of rawChecks) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const episodeFolder = String(rec.episodeFolder || '').trim();
+      const itemId = String(rec.itemId || '').trim();
+      const url = String(rec.url || '').trim();
+      const kind =
+        rec.kind === 'videos' || rec.kind === 'audio' ? rec.kind : 'images';
+      if (!isSafePathSegment(episodeFolder) || !itemId || !url) continue;
+      checks.push({
+        episodeId: typeof rec.episodeId === 'string' ? rec.episodeId : undefined,
+        episodeFolder,
+        kind,
+        itemId,
+        fileName: typeof rec.fileName === 'string' ? rec.fileName : undefined,
+        url,
+      });
+    }
+
+    const urlCache = new Map<string, { expired: boolean; reason?: string }>();
+    const uniqueUrls = Array.from(new Set(checks.map((c) => c.url)));
+    for (let i = 0; i < uniqueUrls.length; i += 5) {
+      const batch = uniqueUrls.slice(i, i + 5);
+      await Promise.all(
+        batch.map(async (u) => {
+          urlCache.set(u, await isRemoteUrlExpired(u));
+        })
+      );
+    }
+
+    const expired: Array<CheckInput & { reason?: string }> = [];
+    const expiredByFolder = new Map<string, Set<string>>();
+    for (const c of checks) {
+      const status = urlCache.get(c.url);
+      if (status?.expired) {
+        expired.push({ ...c, reason: status.reason });
+        const set = expiredByFolder.get(c.episodeFolder) || new Set<string>();
+        set.add(c.url);
+        expiredByFolder.set(c.episodeFolder, set);
+      }
+    }
+
+    // Remove expired URLs from per-episode asset_urls.json on disk
+    for (const [epFolder, expiredUrls] of expiredByFolder.entries()) {
+      const manifest = await readEpisodeUrlManifest(epFolder);
+      let changed = false;
+      for (const [key, entry] of Object.entries(manifest.assets)) {
+        if (expiredUrls.has(entry.url)) {
+          delete manifest.assets[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await writeEpisodeUrlManifest(epFolder, manifest);
+      }
+    }
+
+    res.json({
+      checkedCount: checks.length,
+      removedCount: expired.length,
+      expired,
+    });
   } catch (err) {
     const formatted = formatError(err);
     res.status(formatted.status).json({ error: formatted.message });

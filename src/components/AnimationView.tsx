@@ -1098,6 +1098,18 @@ export function AnimationView({
                               <div className="text-slate-500">
                                 Mute clip audio in DaVinci. Auto-linked to Placement Sheet.
                               </div>
+                              {isSafeHttpUrl(videoAsset.url) ? (
+                                <div className="flex items-center justify-between gap-2 text-[10px] bg-white border border-slate-200/80 rounded px-2 py-1">
+                                  <span className="text-slate-600 truncate" title={videoAsset.url}>
+                                    URL logged in <span className="font-mono">{videoSaveMeta.episodeFolder}/asset_urls.json</span>
+                                  </span>
+                                  <CopyButton text={videoAsset.url!} label="Copy URL" />
+                                </div>
+                              ) : videoAsset.localPath ? (
+                                <div className="text-[10px] text-slate-500 bg-white border border-slate-200/80 rounded px-2 py-1">
+                                  Remote URL expired/removed · Local clip active
+                                </div>
+                              ) : null}
                               <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"

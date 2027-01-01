@@ -503,6 +503,18 @@ export function Stage05View({
                             )}
                           </div>
                         </div>
+                        {isSafeHttpUrl(asset.url) ? (
+                          <div className="flex items-center justify-between gap-2 text-[10px] bg-white border border-slate-200/80 rounded px-2 py-1">
+                            <span className="text-slate-600 truncate" title={asset.url}>
+                              URL logged in <span className="font-mono">{saveMeta.episodeFolder}/asset_urls.json</span>
+                            </span>
+                            <CopyButton text={asset.url!} label="Copy URL" />
+                          </div>
+                        ) : asset.localPath ? (
+                          <div className="text-[10px] text-slate-500 bg-white border border-slate-200/80 rounded px-2 py-1">
+                            Remote URL expired/removed · Local file active
+                          </div>
+                        ) : null}
                       </div>
                     )}
                   </div>
