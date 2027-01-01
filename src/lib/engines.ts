@@ -3,6 +3,7 @@ import type {
   ChannelConfig,
   Episode,
   FinalReleaseDecision,
+  SceneMusicCue,
   Stage02Data,
 } from '../types/studio';
 
@@ -61,14 +62,90 @@ export interface DerivedTtsFile {
   sceneTitle: string;
   audioFilename: string;
   spokenText: string;
+  elevenLabsV4Text: string;
+  v4TagCount: number;
   wordCount: number;
   estimatedSeconds: number;
   beatIds: string[];
 }
 
+const CURIOSITY_RE =
+  /(?:\?|आखिर|असली सवाल|बड़ा सवाल|पेंच|क्या होगा|कैसे चलती|कैसे बचता|कैसे होता|क्यों ऐसा|लेकिन तभी|मगर क्यों|ज़रा सोचिए)/;
+const THOUGHTFUL_RE =
+  /(?:ध्यान दीजिए|मतलब|मिला-जुला|असलियत|असली कागज़ात|सोशल मीडिया|गंवा रहा|याद रखिए|साफ़ है|नतीजा|दूसरी तरफ़|सच्चाई)/;
+const WARM_RE = /(?:मुस्कुरा|परिवार|घर के|ज़िंदगी|कहानी|दोस्तो|नमस्कार|आखिरकार|धन्यवाद|सुबह|शुरुआत)/;
+const EMPHATIC_RE = /(?:चमत्कार|हैरानी|चौंक|बिल्कुल अलग|सबसे बड़ा|हकीकत|बड़ा सच|चौंकाने|ज़बरदस्त|हैरान)/;
+
+function splitHindiSentences(text: string): string[] {
+  // Split cleanly on Devanagari danda (।), ?, ! while preserving punctuation
+  const parts = text.match(/[^।?!]+[।?!]*/g);
+  return parts ? parts.map((p) => p.trim()).filter(Boolean) : [text.trim()];
+}
+
+function buildElevenLabsV4BeatText(
+  narration: string,
+  opts: {
+    isFirstSceneFirstBeat: boolean;
+    isLastSceneLastBeat: boolean;
+    storytellingMode?: string;
+    lastTag: string;
+  }
+): { text: string; tagCount: number; lastTag: string } {
+  // Smooth em-dash/en-dash into natural spoken pause dots without changing any spoken word
+  const smoothed = narration
+    .replace(/\s*[—–]\s*/g, '... ')
+    .replace(/\.\.\.\s*\./g, '...')
+    .trim();
+
+  const sentences = splitHindiSentences(smoothed);
+  let tagCount = 0;
+  let lastTag = opts.lastTag;
+  const maxTagsForBeat = sentences.length >= 4 ? 2 : 1;
+
+  const taggedSentences = sentences.map((sent, sIdx) => {
+    if (tagCount >= maxTagsForBeat) return sent;
+
+    let candidate = '';
+    if (opts.isFirstSceneFirstBeat && sIdx === 0) {
+      candidate = '[warmly]';
+    } else if (opts.isLastSceneLastBeat && sIdx === sentences.length - 1) {
+      candidate = '[warmly]';
+    } else if (CURIOSITY_RE.test(sent)) {
+      candidate = '[curious]';
+    } else if (EMPHATIC_RE.test(sent)) {
+      candidate = '[dramatic]';
+    } else if (THOUGHTFUL_RE.test(sent)) {
+      candidate = '[thoughtful]';
+    } else if (sIdx === 0 && WARM_RE.test(sent)) {
+      candidate = '[warmly]';
+    } else if (sIdx === 0 && tagCount === 0) {
+      const mode = (opts.storytellingMode || '').toLowerCase();
+      if (mode.includes('mystery') || mode.includes('dilemma') || mode.includes('question')) {
+        candidate = '[curious]';
+      } else if (mode.includes('explain') || mode.includes('compare')) {
+        candidate = '[calm]';
+      }
+    }
+
+    // Avoid repeating the same emotion tag back-to-back
+    if (!candidate || candidate === lastTag) return sent;
+    lastTag = candidate;
+    tagCount++;
+    return `${candidate} ${sent}`;
+  });
+
+  return {
+    text: taggedSentences.join(' '),
+    tagCount,
+    lastTag,
+  };
+}
+
 /**
  * Deterministically slices pure spoken narration straight from the locked/draft Master Script
  * so paraphrasing mismatch between Master Script and TTS voiceover scripts is impossible.
+ * Also emits an ElevenLabs V4 auto-tagged variant ([warmly], [curious], [thoughtful], etc.)
+ * with smooth spoken pauses so users never have to hand-tag every scene.
  */
 export function deriveSceneTtsScripts(
   stage02: Stage02Data | undefined,
@@ -77,20 +154,163 @@ export function deriveSceneTtsScripts(
   if (!stage02) return [];
   const ext = config.audioFormat === 'mp3' ? 'mp3' : 'wav';
   const safeWpm = Math.max(80, config.speakingWpm || 140);
-  return stage02.scenes.map((scene) => {
-    const spokenText = scene.beats
-      .map((b) => b.narration.trim())
-      .filter(Boolean)
-      .join('\n\n');
+  const totalScenes = stage02.scenes.length;
+
+  return stage02.scenes.map((scene, sceneIdx) => {
+    const validBeats = scene.beats.filter((b) => b.narration.trim().length > 0);
+    const spokenText = validBeats.map((b) => b.narration.trim()).join('\n\n');
+
+    let lastTag = '';
+    let v4TagCount = 0;
+    const v4Beats = validBeats.map((b, beatIdx) => {
+      const res = buildElevenLabsV4BeatText(b.narration.trim(), {
+        isFirstSceneFirstBeat: sceneIdx === 0 && beatIdx === 0,
+        isLastSceneLastBeat: sceneIdx === totalScenes - 1 && beatIdx === validBeats.length - 1,
+        storytellingMode: scene.storytellingMode,
+        lastTag,
+      });
+      lastTag = res.lastTag;
+      v4TagCount += res.tagCount;
+      return res.text;
+    });
+
     const wordCount = countSpokenWords(spokenText);
     return {
       sceneId: scene.sceneId,
       sceneTitle: scene.title,
       audioFilename: `${scene.sceneId}_Narration.${ext}`,
       spokenText,
+      elevenLabsV4Text: v4Beats.join('\n\n'),
+      v4TagCount,
       wordCount,
       estimatedSeconds: Math.round((wordCount / safeWpm) * 60),
       beatIds: scene.beats.map((b) => b.beatId),
+    };
+  });
+}
+
+const MUSIC_HOOK_RE = /(?:hook|intro|opening|question|mystery|curious|सवाल|कहानी शुरू|शुरुआत|मिथ|myth|puzzle)/i;
+const MUSIC_TENSION_RE = /(?:twist|reveal|conflict|problem|scam|risk|loss|catch|hidden|danger|challenge|संकट|नुकसान|पेंच|धोखा|चौंका|सच|गंवा|उल्टा|मोड़)/i;
+const MUSIC_DATA_RE = /(?:breakdown|calculation|accounting|math|metric|data|evidence|audit|ledger|table|formula|numbers|हिसाब|गणित|आँकड़|बैलेंस|डेटा|तुलना|स्पष्टीकरण)/i;
+const MUSIC_WARM_RE = /(?:ending|conclusion|payoff|takeaway|lesson|human|family|consumer|life|closing|outro|निष्कर्ष|सीख|अंत|परिवार|फ़ायदा|जिंदगी|ज़िंदगी)/i;
+
+/**
+ * Deterministically assigns per-scene music usage (USE / MINIMAL / OFF), mood/track slot,
+ * and automatic DaVinci Fairlight ducking levels (speaking dB vs pause dB) for any topic.
+ */
+export function deriveSceneMusicPlan(stage02: Stage02Data | undefined): SceneMusicCue[] {
+  if (!stage02 || !Array.isArray(stage02.scenes)) return [];
+  const total = stage02.scenes.length;
+
+  return stage02.scenes.map((scene, idx) => {
+    const context = `${scene.title || ''} ${scene.purpose || ''} ${scene.storytellingMode || ''}`;
+    const isFirst = idx === 0;
+    const isLast = idx === total - 1 && total > 1;
+    const narrationJoin = scene.beats.map((b) => b.narration).join(' ');
+    const heavyNumbersCount = (narrationJoin.match(/(?:\d+|₹|हज़ार|करोड़|लाख|सौ रुपये|प्रतिशत|%)/g) || []).length;
+    const isDataHeavy = MUSIC_DATA_RE.test(context) || (heavyNumbersCount >= 8 && !isFirst && !isLast);
+
+    if (isFirst) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'USE',
+        moodLabel: 'Curious Documentary Pulse',
+        trackSlot: 'Track A — Hook / Intro',
+        speakingDb: '-26 dB',
+        pauseDb: '-17 dB',
+        fadeSpec: '0.8s in · 1.5s crossfade out',
+        reason: 'Opening hook scene — subtle pulse builds curiosity without competing with voiceover.',
+        sfxHint: 'Light subtle accent on main opening question only',
+      };
+    }
+
+    if (isLast) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'USE',
+        moodLabel: 'Warm Reflective Resolve',
+        trackSlot: 'Track C — Closing / Takeaway',
+        speakingDb: '-25 dB',
+        pauseDb: '-16 dB',
+        fadeSpec: '1.5s in · 3.0s tail fade out',
+        reason: 'Ending payoff scene — warm resolve gives viewers a calm, memorable finish.',
+        sfxHint: 'None needed (keep clean ending)',
+      };
+    }
+
+    if (MUSIC_TENSION_RE.test(context)) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'USE',
+        moodLabel: 'Subtle Tension / Reveal Bed',
+        trackSlot: 'Track B — Reveal / Twist',
+        speakingDb: '-27 dB',
+        pauseDb: '-18 dB',
+        fadeSpec: '1.0s fade in · 1.5s fade out',
+        reason: 'Turning point, twist, or myth-busting moment — light tension heightens curiosity.',
+        sfxHint: 'Soft low thud or paper flip only at the single key reveal',
+      };
+    }
+
+    if (isDataHeavy) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'MINIMAL',
+        moodLabel: 'Ultra-Light Ambient Pad (or OFF)',
+        trackSlot: 'Optional — Soft Bed',
+        speakingDb: '-30 dB',
+        pauseDb: '-22 dB',
+        fadeSpec: '1.5s fade down into scene',
+        reason: 'Number/explanation-heavy scene — lower music to -30 dB (or mute) so ElevenLabs stays razor-clear.',
+        sfxHint: 'Subtle soft tick when key number card pops',
+      };
+    }
+
+    if (MUSIC_WARM_RE.test(context)) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'USE',
+        moodLabel: 'Warm Everyday Acoustic',
+        trackSlot: 'Track C — Human / Relatable',
+        speakingDb: '-26 dB',
+        pauseDb: '-18 dB',
+        fadeSpec: '1.2s in · 1.5s out',
+        reason: 'Relatable human/everyday storytelling beat — warm low music supports emotional connection.',
+        sfxHint: 'Natural subtle ambient cue if outdoors/store scene',
+      };
+    }
+
+    if (MUSIC_HOOK_RE.test(context)) {
+      return {
+        sceneId: scene.sceneId,
+        sceneTitle: scene.title,
+        useMusic: 'USE',
+        moodLabel: 'Curious Documentary Pulse',
+        trackSlot: 'Track A — Curiosity Build',
+        speakingDb: '-26 dB',
+        pauseDb: '-18 dB',
+        fadeSpec: '1.0s in · 1.2s out',
+        reason: 'Question or mystery framing — gentle pulse keeps viewers leaning forward.',
+        sfxHint: 'None needed',
+      };
+    }
+
+    return {
+      sceneId: scene.sceneId,
+      sceneTitle: scene.title,
+      useMusic: 'OFF',
+      moodLabel: 'No Music (Pure Voice Clarity)',
+      trackSlot: 'Silent — Voiceover Only',
+      speakingDb: 'Mute',
+      pauseDb: 'Mute',
+      fadeSpec: '1.0s fade out before scene',
+      reason: 'Straight narrative/bridge segment — silence creates breathing room and makes the next music cue hit harder.',
+      sfxHint: 'Optional soft page turn at transition',
     };
   });
 }

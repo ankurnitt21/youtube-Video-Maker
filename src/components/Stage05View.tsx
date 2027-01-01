@@ -1,23 +1,108 @@
-import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { Episode, Stage05Data } from '../types/studio';
+import { ArrowRight, Download, ExternalLink, Image as ImageIcon, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import type {
+  ChannelConfig,
+  Episode,
+  GeneratedAssetItem,
+  Stage05Data,
+  ThumbnailConcept,
+} from '../types/studio';
+import { buildImageJsonPayload, resolveModelPresets } from '../lib/modelPayloads';
+import { pollKieStatus, runKieJobWithPolling, startKieImage } from '../lib/kieClient';
 import { CopyButton } from './CopyButton';
+
+const isSafeHttpUrl = (url?: string): boolean =>
+  Boolean(url && /^https?:\/\//i.test(url.trim()));
+
+const STYLE_REF_ID = 'STYLE_REF';
 
 interface Stage05ViewProps {
   episode: Episode;
+  config: ChannelConfig;
   isBusy: boolean;
+  kieConfigured: boolean | null;
   onRunStage05: () => void;
   onUpdateStage05: (next: Stage05Data) => void;
+  onUpdateAsset: (
+    episodeId: string,
+    kind: 'images' | 'videos' | 'audio',
+    itemId: string,
+    asset: GeneratedAssetItem
+  ) => void;
+  onNotify?: (msg: string) => void;
   onGoStage06: () => void;
 }
 
 export function Stage05View({
   episode,
+  config,
   isBusy,
+  kieConfigured,
   onRunStage05,
   onUpdateStage05,
+  onUpdateAsset,
+  onNotify,
   onGoStage06,
 }: Stage05ViewProps) {
+  const [inFlight, setInFlight] = useState<Record<string, boolean>>({});
   const data = episode.stage05;
+  const presets = resolveModelPresets(config);
+  const imageAssets = episode.generatedAssets?.images || {};
+  const styleRefAsset = imageAssets[STYLE_REF_ID];
+  const styleRefUrl =
+    styleRefAsset?.status === 'success' && isSafeHttpUrl(styleRefAsset.url) && styleRefAsset.url
+      ? styleRefAsset.url.trim()
+      : null;
+  const attachedStyleUrls = styleRefUrl ? [styleRefUrl] : [];
+
+  const handleGenerateThumbnail = async (th: ThumbnailConcept) => {
+    const epId = episode.id;
+    const assetKey = `THUMB_${th.id}`;
+    setInFlight((prev) => ({ ...prev, [assetKey]: true }));
+    try {
+      const result = await runKieJobWithPolling(
+        () => startKieImage(presets, th.imagePrompt, attachedStyleUrls),
+        (asset) => onUpdateAsset(epId, 'images', assetKey, asset)
+      );
+      if (result.status === 'success') {
+        onNotify?.(`${th.id} thumbnail generated on Muse 2.0`);
+      } else if (result.status === 'fail') {
+        onNotify?.(`${th.id}: ${result.error || 'Thumbnail generation failed'}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start thumbnail job.';
+      onUpdateAsset(epId, 'images', assetKey, {
+        taskId: '',
+        provider: 'jobs',
+        status: 'fail',
+        error: msg,
+        model: 'muse/image-2-0',
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setInFlight((prev) => ({ ...prev, [assetKey]: false }));
+    }
+  };
+
+  const handleCheckThumbnailStatus = async (assetKey: string, existing: GeneratedAssetItem) => {
+    if (!existing.taskId) return;
+    const epId = episode.id;
+    setInFlight((prev) => ({ ...prev, [assetKey]: true }));
+    try {
+      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      onUpdateAsset(epId, 'images', assetKey, {
+        ...existing,
+        status: polled.status,
+        url: polled.url || existing.url,
+        error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
+    } finally {
+      setInFlight((prev) => ({ ...prev, [assetKey]: false }));
+    }
+  };
 
   if (!data) {
     return (
@@ -109,30 +194,143 @@ export function Stage05View({
 
       {/* Thumbnails */}
       <section className="space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">Thumbnail Concepts</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Thumbnail Concepts</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Muse 2.0 generates clean base artwork (1 credit/thumbnail). Add editor text overlay afterward.
+              {styleRefUrl && (
+                <> <span className="text-[#0F766E] font-medium">Auto-attaching {STYLE_REF_ID}.</span></>
+              )}
+            </p>
+          </div>
+          <CopyButton
+            text={data.thumbnailConcepts.map((th) => `${th.id} — ${th.conceptName}\n${th.imagePrompt}`).join('\n\n')}
+            label={`Copy all ${data.thumbnailConcepts.length} prompts`}
+          />
+        </div>
+
+        {kieConfigured === false && (
+          <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+            Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live Muse 2.0 thumbnail generation. Copy Image JSON works anytime.
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {data.thumbnailConcepts.map((th) => (
-            <div key={th.id} className="bg-white border border-slate-200 rounded-md p-5 flex flex-col gap-3">
-              <div className="flex items-start justify-between gap-2">
+          {data.thumbnailConcepts.map((th) => {
+            const assetKey = `THUMB_${th.id}`;
+            const asset = imageAssets[assetKey];
+            const isGenerating = Boolean(inFlight[assetKey]);
+            return (
+              <div key={th.id} className="bg-white border border-slate-200 rounded-md p-5 flex flex-col gap-3">
                 <div>
-                  <div className="text-xs font-mono text-slate-500">{th.id}</div>
+                  <div className="text-xs font-mono text-[#1D4ED8] font-semibold">{th.id}</div>
                   <div className="text-sm font-semibold text-slate-900">{th.conceptName}</div>
                 </div>
-                <CopyButton text={th.imagePrompt} label="Copy prompt" />
-              </div>
 
-              <div className="text-xs space-y-1 text-slate-700">
-                <div><span className="text-slate-500">Editor text:</span> <strong className="text-slate-900">{th.editorAddedText}</strong></div>
-                <div><span className="text-slate-500">Pairs with:</span> {th.complementaryTitle}</div>
-                <div><span className="text-slate-500">Angle:</span> {th.curiosityAngle}</div>
-                <div><span className="text-slate-500">Safe zone:</span> {th.safeAreaNote}</div>
-              </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => void handleGenerateThumbnail(th)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {isGenerating ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-3 h-3" />
+                    )}
+                    <span>
+                      {isGenerating
+                        ? 'Generating...'
+                        : asset?.status === 'success'
+                          ? 'Regenerate'
+                          : 'Generate Image'}
+                    </span>
+                  </button>
+                  {asset?.status === 'pending' && asset.taskId && !isGenerating && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckThumbnailStatus(assetKey, asset)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Check status</span>
+                    </button>
+                  )}
+                  <CopyButton text={th.imagePrompt} label="Copy prompt" />
+                  <CopyButton
+                    text={buildImageJsonPayload(presets, th.imagePrompt, attachedStyleUrls)}
+                    label="Copy Image JSON"
+                  />
+                </div>
 
-              <pre className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-700 whitespace-pre-wrap mt-auto">
-                {th.imagePrompt}
-              </pre>
-            </div>
-          ))}
+                {asset && (
+                  <div>
+                    {asset.status === 'pending' && (
+                      <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+                        <RefreshCw className={`w-3 h-3 text-[#1D4ED8] ${isGenerating ? 'animate-spin' : ''}`} />
+                        <span>
+                          Rendering on <span className="font-mono">{asset.model}</span>
+                          {asset.taskId ? ` (Task ${asset.taskId})` : ''}…
+                        </span>
+                        {asset.error && <span className="text-[#B45309]">{asset.error}</span>}
+                      </div>
+                    )}
+                    {asset.status === 'fail' && (
+                      <div className="px-3 py-2 bg-[#FEF2F2] border border-[#FECACA] rounded text-[11px] text-[#991B1B]">
+                        {asset.error || 'Thumbnail generation failed on Kie.ai.'}
+                      </div>
+                    )}
+                    {asset.status === 'success' && isSafeHttpUrl(asset.url) && (
+                      <div className="space-y-2 p-2.5 bg-slate-50 border border-slate-200 rounded">
+                        <img
+                          src={asset.url}
+                          alt={th.conceptName}
+                          className="w-full aspect-video object-cover rounded border border-slate-200 bg-white"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-500">14-day link</span>
+                          <div className="flex items-center gap-1.5">
+                            <a
+                              href={asset.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Open</span>
+                            </a>
+                            <a
+                              href={asset.url}
+                              download={`${th.id}.png`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Download</span>
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="text-xs space-y-1 text-slate-700">
+                  <div><span className="text-slate-500">Editor text:</span> <strong className="text-slate-900">{th.editorAddedText}</strong></div>
+                  <div><span className="text-slate-500">Pairs with:</span> {th.complementaryTitle}</div>
+                  <div><span className="text-slate-500">Angle:</span> {th.curiosityAngle}</div>
+                  <div><span className="text-slate-500">Safe zone:</span> {th.safeAreaNote}</div>
+                </div>
+
+                <pre className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-700 whitespace-pre-wrap mt-auto">
+                  {th.imagePrompt}
+                </pre>
+              </div>
+            );
+          })}
         </div>
       </section>
 

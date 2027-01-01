@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Download, Menu, Plus } from 'lucide-react';
 import type {
+  AnimationPlanData,
   ChannelConfig,
   Episode,
+  GeneratedAssetItem,
+  MusicPlanData,
   Pillar,
   Stage01Data,
   Stage02Data,
@@ -16,6 +19,7 @@ import type {
 import { createNewEpisode, DEFAULT_WORKSPACE } from './lib/defaults';
 import { loadWorkspace, saveWorkspace } from './lib/storage';
 import { runDeterministicAudit } from './lib/engines';
+import { checkKieHealth } from './lib/kieClient';
 import { buildEpisodeMarkdownPackage, downloadTextFile, slugify } from './lib/exporter';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
@@ -24,6 +28,7 @@ import { SettingsView } from './components/SettingsView';
 import { Stage01View } from './components/Stage01View';
 import { Stage02View } from './components/Stage02View';
 import { Stage03View } from './components/Stage03View';
+import { AnimationView } from './components/AnimationView';
 import { Stage04View } from './components/Stage04View';
 import { Stage05View } from './components/Stage05View';
 import { Stage06View } from './components/Stage06View';
@@ -35,6 +40,7 @@ const VIEW_LABELS: Record<StudioView, string> = {
   stage01: '01. Research & Story',
   stage02: '02. Script & Lock',
   stage03: '03. Visuals & Prompts',
+  animation: '03b. Animation (25%)',
   stage04: '04. Audio & DaVinci',
   stage05: '05. Publishing Pack',
   stage06: '06. Quality Gates',
@@ -60,6 +66,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<StudioView>('overview');
   const [storageBytes, setStorageBytes] = useState(0);
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean | null>(null);
+  const [kieConfigured, setKieConfigured] = useState<boolean | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [busySceneId, setBusySceneId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState('');
@@ -81,11 +88,17 @@ export default function App() {
     }
   }, [workspace]);
 
+  const refreshKieHealth = async () => {
+    const ok = await checkKieHealth();
+    setKieConfigured(ok);
+  };
+
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
       .then((d) => setHasGeminiKey(Boolean(d?.hasGeminiKey)))
       .catch(() => setHasGeminiKey(null));
+    void refreshKieHealth();
   }, []);
 
   const activeEpisode =
@@ -106,6 +119,32 @@ export default function App() {
           ? { ...ep, ...patch, updatedAt: new Date().toISOString() }
           : ep
       ),
+    }));
+  };
+
+  const updateGeneratedAsset = (
+    episodeId: string,
+    kind: 'images' | 'videos' | 'audio',
+    itemId: string,
+    asset: GeneratedAssetItem
+  ) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      episodes: prev.episodes.map((ep) => {
+        if (ep.id !== episodeId) return ep;
+        const currentAssets = ep.generatedAssets || {};
+        return {
+          ...ep,
+          updatedAt: new Date().toISOString(),
+          generatedAssets: {
+            ...currentAssets,
+            [kind]: {
+              ...(currentAssets[kind] || {}),
+              [itemId]: asset,
+            },
+          },
+        };
+      }),
     }));
   };
 
@@ -314,6 +353,46 @@ export default function App() {
     }
   };
 
+  const runAnimationPlan = async (targetPercent: number) => {
+    if (!activeEpisode?.stage03 || activeEpisode.stage03.imagePrompts.length === 0) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const animationPlan = await postJson<AnimationPlanData>('/api/studio/animation', {
+        episode: activeEpisode,
+        stage02: activeEpisode.stage02,
+        stage03: activeEpisode.stage03,
+        targetPercent,
+      });
+      updateActiveEpisode({ animationPlan });
+      setActiveView('animation');
+      notify(`Animation plan ready (${animationPlan.clips.length} Veo clips)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Animation plan generation failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runMusicPlan = async () => {
+    if (!activeEpisode?.stage02 || activeEpisode.stage02.scenes.length === 0) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const musicPlan = await postJson<MusicPlanData>('/api/studio/music', {
+        episode: activeEpisode,
+        stage02: activeEpisode.stage02,
+        stage03: activeEpisode.stage03,
+      });
+      updateActiveEpisode({ musicPlan });
+      notify(`AI Music & Auto-dB plan ready (${musicPlan.cues.length} scenes)`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'AI music plan generation failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const runStage04 = async () => {
     if (!activeEpisode?.stage02 || !activeEpisode?.stage03) return;
     setErrorBanner('');
@@ -515,10 +594,28 @@ export default function App() {
               config={workspace.config}
               isBusy={isBusy}
               busySceneId={busySceneId}
+              kieConfigured={kieConfigured}
               onRunBible={() => void runVisualBible()}
               onRunScenePrompts={(sceneId) => void runScenePrompts(sceneId)}
               onRunAllMissingScenes={() => void runAllMissingScenes()}
               onUpdateStage03={(stage03) => updateActiveEpisode({ stage03 })}
+              onUpdateAsset={updateGeneratedAsset}
+              onNotify={notify}
+              onGoAnimation={() => setActiveView('animation')}
+              onGoStage04={() => setActiveView('stage04')}
+            />
+          )}
+
+          {activeView === 'animation' && activeEpisode && (
+            <AnimationView
+              episode={activeEpisode}
+              config={workspace.config}
+              isBusy={isBusy}
+              kieConfigured={kieConfigured}
+              onRunAnimationPlan={(pct) => void runAnimationPlan(pct)}
+              onUpdateAnimationPlan={(animationPlan) => updateActiveEpisode({ animationPlan })}
+              onUpdateAsset={updateGeneratedAsset}
+              onNotify={notify}
               onGoStage04={() => setActiveView('stage04')}
             />
           )}
@@ -528,8 +625,12 @@ export default function App() {
               episode={activeEpisode}
               config={workspace.config}
               isBusy={isBusy}
+              kieConfigured={kieConfigured}
               onRunStage04={() => void runStage04()}
+              onRunMusicPlan={() => void runMusicPlan()}
               onUpdateStage04={(stage04) => updateActiveEpisode({ stage04 })}
+              onUpdateAsset={updateGeneratedAsset}
+              onNotify={notify}
               onGoStage05={() => setActiveView('stage05')}
             />
           )}
@@ -537,9 +638,13 @@ export default function App() {
           {activeView === 'stage05' && activeEpisode && (
             <Stage05View
               episode={activeEpisode}
+              config={workspace.config}
               isBusy={isBusy}
+              kieConfigured={kieConfigured}
               onRunStage05={() => void runStage05()}
               onUpdateStage05={(stage05) => updateActiveEpisode({ stage05 })}
+              onUpdateAsset={updateGeneratedAsset}
+              onNotify={notify}
               onGoStage06={() => setActiveView('stage06')}
             />
           )}
@@ -565,6 +670,8 @@ export default function App() {
           {activeView === 'settings' && (
             <SettingsView
               config={workspace.config}
+              kieConfigured={kieConfigured}
+              onRefreshKieHealth={() => void refreshKieHealth()}
               onChangeConfig={updateConfig}
               onNotify={notify}
             />

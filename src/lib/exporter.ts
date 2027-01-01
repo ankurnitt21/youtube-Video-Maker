@@ -1,6 +1,7 @@
 import type { ChannelConfig, Episode } from '../types/studio';
 import {
   computeRuntimeSummary,
+  deriveSceneMusicPlan,
   deriveSceneTtsScripts,
   formatDuration,
   type FullDeterministicAudit,
@@ -33,6 +34,7 @@ export function buildEpisodeMarkdownPackage(
 ): string {
   const runtime = computeRuntimeSummary(episode.stage02, config.speakingWpm);
   const ttsFiles = deriveSceneTtsScripts(episode.stage02, config);
+  const musicPlan = deriveSceneMusicPlan(episode.stage02);
   const lines: string[] = [];
 
   lines.push(`# EP${String(episode.episodeNumber).padStart(2, '0')} — ${episode.title}`);
@@ -122,15 +124,84 @@ export function buildEpisodeMarkdownPackage(
     lines.push('*Stage 03 not completed.*');
   }
 
+  if (episode.animationPlan) {
+    const enabledClips = episode.animationPlan.clips.filter((c) => c.enabled);
+    const snap = (n: number) => (n <= 5 ? 4 : n <= 7 ? 6 : 8);
+    const totalSec = enabledClips.reduce((acc, c) => acc + snap(c.durationSec), 0);
+    lines.push('---');
+    lines.push(`## 03b. Google Veo 3.1 Lite Animation Plan (${enabledClips.length} clips · ${totalSec}s total · target ${episode.animationPlan.targetPercent}%)`);
+    lines.push(episode.animationPlan.strategySummary);
+    lines.push('> **Hybrid Rule:** Hook `60–75%` animated · Middle `20–35%` animated (turning points only) · End `40–50%` animated. Static frames use slow `100% → 108%` zoom over ~6s in DaVinci Resolve.');
+    lines.push('');
+    lines.push('| Scene | Clips (duration) | 4s | 6s | 8s | Total Sec |');
+    lines.push('|---|---|---|---|---|---|');
+    const byScene = new Map<string, typeof enabledClips>();
+    for (const c of enabledClips) {
+      const sid = c.sceneId || 'UNASSIGNED';
+      const arr = byScene.get(sid) || [];
+      arr.push(c);
+      byScene.set(sid, arr);
+    }
+    for (const [sid, list] of Array.from(byScene.entries()).sort(([a], [b]) => a.localeCompare(b))) {
+      const c4 = list.filter((x) => snap(x.durationSec) === 4).length;
+      const c6 = list.filter((x) => snap(x.durationSec) === 6).length;
+      const c8 = list.filter((x) => snap(x.durationSec) === 8).length;
+      const sec = list.reduce((acc, x) => acc + snap(x.durationSec), 0);
+      lines.push(`| ${sid} | ${list.map((x) => `${x.imageId} (${snap(x.durationSec)}s)`).join(', ')} | ${c4} | ${c6} | ${c8} | ${sec}s |`);
+    }
+    lines.push('');
+    for (const c of enabledClips) {
+      const dur = snap(c.durationSec);
+      const secTag = c.videoSection ? ` · ${c.videoSection.toUpperCase()}` : '';
+      lines.push(`### ${c.sceneId || ''}${secTag} · ${c.imageId} — ${c.shotTitle} (${dur}s · ${c.priority.toUpperCase()})`);
+      if (c.durationReason) lines.push(`- **Why ${dur}s:** ${c.durationReason}`);
+      lines.push(`- **Why animate:** ${c.selectionReason}`);
+      lines.push(`- **Camera:** ${c.cameraMovement}`);
+      lines.push(`- **Movement:** ${c.subjectMotion}`);
+      lines.push(`- **Google Veo 3.1 Lite Prompt (${dur}s · mute clip audio in DaVinci):** \`${c.klingPrompt}\``);
+      lines.push(`- **Negative:** ${c.negativeMotion}`);
+      lines.push('');
+    }
+  }
+
   lines.push('---');
   lines.push('## 04. Placement Sheet, TTS Scripts & DaVinci');
   if (ttsFiles.length > 0) {
     lines.push(`### Scene-Wise Voiceover Scripts (${config.ttsEngine.toUpperCase()} / .${config.audioFormat})`);
-    for (const f of ttsFiles) {
-      lines.push(`#### ${f.audioFilename} (${f.wordCount} words · ~${formatDuration(f.estimatedSeconds)} provisional)`);
-      lines.push(f.spokenText);
+    if (config.ttsEngine === 'elevenlabs') {
+      lines.push(
+        '> **ElevenLabs V4 Presets:** Model `elevenlabs/text-to-speech-v4` · Voice `Darian` (alt: `Caleb` / `Wyatt`) · Stability `0.42` · Similarity `0.75` · Language `hi` (or `Auto`) · Pan `0` (Center) · Audio Effects `Off`'
+      );
       lines.push('');
     }
+    for (const f of ttsFiles) {
+      lines.push(`#### ${f.audioFilename} (${f.wordCount} words · ~${formatDuration(f.estimatedSeconds)} provisional)`);
+      lines.push(config.ttsEngine === 'elevenlabs' ? f.elevenLabsV4Text : f.spokenText);
+      lines.push('');
+    }
+  }
+  const activeMusicPlan = episode.musicPlan?.cues?.length ? episode.musicPlan.cues : musicPlan;
+  if (activeMusicPlan.length > 0) {
+    lines.push(
+      episode.musicPlan
+        ? '### Scene-Wise Music & Automatic Ducking Plan (AI-Generated · A2 under A1 Voiceover)'
+        : '### Scene-Wise Music & Automatic Ducking Plan (Quick Estimate · A2 under A1 Voiceover)'
+    );
+    if (episode.musicPlan?.overallAudioStrategy) {
+      lines.push(episode.musicPlan.overallAudioStrategy);
+      lines.push(
+        `> **DaVinci Fairlight Ducking Preset:** A1 Send → A2 Listen · Threshold \`${episode.musicPlan.duckingPreset.sidechainThresholdDb}\` · Ratio \`${episode.musicPlan.duckingPreset.ratio}\` · Release \`${episode.musicPlan.duckingPreset.releaseMs} ms\``
+      );
+      lines.push('');
+    }
+    lines.push('| Scene | Use | Mood / Track | While Speaking | On Pause | Fade | Reason | Prompt |');
+    lines.push('|---|---|---|---|---|---|---|---|');
+    for (const m of activeMusicPlan) {
+      lines.push(
+        `| ${m.sceneId} | ${m.useMusic} | ${m.moodLabel} (${m.trackSlot}) | ${m.speakingDb} | ${m.pauseDb} | ${m.fadeSpec} | ${m.reason.replace(/\|/g, '/')} | ${(m.musicPrompt || '—').replace(/\|/g, '/')} |`
+      );
+    }
+    lines.push('');
   }
   if (episode.stage04) {
     lines.push('### Image Placement Sheet');

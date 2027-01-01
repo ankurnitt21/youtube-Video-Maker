@@ -1,4 +1,4 @@
-import type { ChannelConfig, Episode, Pillar, StudioWorkspace } from '../types/studio';
+import type { ChannelConfig, Episode, ModelPresets, Pillar, StudioWorkspace } from '../types/studio';
 
 export const PILOT_PRESETS = {
   market_report_6_4_2: {
@@ -58,7 +58,58 @@ export const DEFAULT_CONFIG: ChannelConfig = {
   enforceInauthenticContentRule: true,
   allowAiSyntheticDisclosureReview: true,
   enforceEverydayHinglish: true,
+  modelPresets: DEFAULT_MODEL_PRESETS_REF(),
 };
+
+function DEFAULT_MODEL_PRESETS_REF(): ModelPresets {
+  return {
+    tts: {
+      model: 'elevenlabs/text-to-speech-v4',
+      voice: 'ktkP7Nsj67dw2zcplQYt',
+      stability: 0.42,
+      similarity_boost: 0.75,
+      audio_effects_enabled: false,
+    },
+    image: {
+      model: 'muse-image-2.0',
+      aspect_ratio: '16:9',
+      resolution: '2K',
+      output_format: 'png',
+      nsfw_checker: true,
+    },
+    video: {
+      activeModel: 'veo-3.1-lite',
+      veo: {
+        generationType: 'Image to Video',
+        ratio: '16:9',
+        resolution: '1080p',
+        defaultDuration: 6,
+      },
+      grokImagine: {
+        mode: 'normal',
+        aspect_ratio: '16:9',
+        resolution: '1080p',
+        duration: 6,
+        nsfw_checker: true,
+      },
+      grokPreview15: {
+        aspect_ratio: '16:9',
+        resolution: '720p',
+        duration: 8,
+        enable_audio: false,
+        nsfw_checker: true,
+      },
+      museVideo: {
+        ratio: '16:9',
+        resolution: '720p',
+        duration: 10,
+        nsfw_checker: true,
+      },
+    },
+  };
+}
+
+export const DEFAULT_MODEL_PRESETS: ModelPresets = DEFAULT_MODEL_PRESETS_REF();
 
 export const DEFAULT_WORKSPACE: StudioWorkspace = {
   schemaVersion: 2,

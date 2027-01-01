@@ -1,7 +1,42 @@
-import { ArrowRight, CheckSquare, Layers, RefreshCw, Square } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckSquare,
+  Download,
+  ExternalLink,
+  Image as ImageIcon,
+  Layers,
+  RefreshCw,
+  Square,
+} from 'lucide-react';
 import { useState } from 'react';
-import type { ChannelConfig, Episode, ImagePromptItem, Stage03Data } from '../types/studio';
+import type {
+  ChannelConfig,
+  Episode,
+  GeneratedAssetItem,
+  ImagePromptItem,
+  Stage03Data,
+} from '../types/studio';
+import { buildImageJsonPayload, resolveModelPresets } from '../lib/modelPayloads';
+import { pollKieStatus, runKieJobWithPolling, startKieImage } from '../lib/kieClient';
 import { CopyButton } from './CopyButton';
+
+const isSafeHttpUrl = (url?: string): boolean =>
+  Boolean(url && /^https?:\/\//i.test(url.trim()));
+
+const STYLE_REF_ID = 'STYLE_REF';
+
+function buildStyleAnchorPrompt(styleBible: Stage03Data['styleBible']): string {
+  return [
+    'Clean 16:9 documentary style anchor frame showcasing the visual system with zero text or labels.',
+    `Line & shape language: ${styleBible.lineAndShape}`,
+    `Color palette: ${styleBible.palette}`,
+    `Lighting & texture: ${styleBible.lightingAndTexture}`,
+    `Camera & framing: ${styleBible.cameraGrammar}`,
+    `Avoid: ${styleBible.prohibitedDrift}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 const INFOGRAPHIC_FORMS = new Set<ImagePromptItem['visualForm']>(['diagram', 'comparison', 'evidence_recreation']);
 const NUMERIC_FIN_REGEX = /(?:₹|Rs\.?\s*\d|\d+(?:\.\d+)?\s*%|\b(?:COGS|EBITDA|EBIT|PBT|PAT|OpEx|CapEx|ROCE|ROE|CAGR|crore|lakh)\b)/i;
@@ -50,10 +85,19 @@ interface Stage03ViewProps {
   config: ChannelConfig;
   isBusy: boolean;
   busySceneId: string | null;
+  kieConfigured: boolean | null;
   onRunBible: () => void;
   onRunScenePrompts: (sceneId: string) => void;
   onRunAllMissingScenes: () => void;
   onUpdateStage03: (next: Stage03Data) => void;
+  onUpdateAsset: (
+    episodeId: string,
+    kind: 'images' | 'videos' | 'audio',
+    itemId: string,
+    asset: GeneratedAssetItem
+  ) => void;
+  onNotify?: (msg: string) => void;
+  onGoAnimation: () => void;
   onGoStage04: () => void;
 }
 
@@ -62,23 +106,200 @@ export function Stage03View({
   config,
   isBusy,
   busySceneId,
+  kieConfigured,
   onRunBible,
   onRunScenePrompts,
   onRunAllMissingScenes,
   onUpdateStage03,
-  onGoStage04,
+  onUpdateAsset,
+  onNotify,
+  onGoAnimation,
 }: Stage03ViewProps) {
   const [tab, setTab] = useState<'prompts' | 'characters' | 'locations' | 'style'>('prompts');
+  const [inFlight, setInFlight] = useState<Record<string, boolean>>({});
   const data = episode.stage03;
+  const presets = resolveModelPresets(config);
   const scenes = episode.stage02?.scenes || [];
+  const imageAssets = episode.generatedAssets?.images || {};
+
+  const generateImageAsset = async (
+    assetId: string,
+    promptText: string,
+    refUrls: string[] = [],
+    label = assetId
+  ) => {
+    const epId = episode.id;
+    setInFlight((prev) => ({ ...prev, [assetId]: true }));
+    try {
+      const result = await runKieJobWithPolling(
+        () => startKieImage(presets, promptText, refUrls),
+        (asset) => onUpdateAsset(epId, 'images', assetId, asset)
+      );
+      if (result.status === 'success') {
+        onNotify?.(`${label} generated on Muse 2.0`);
+      } else if (result.status === 'fail') {
+        onNotify?.(`${label}: ${result.error || 'Generation failed'}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start image job.';
+      onUpdateAsset(epId, 'images', assetId, {
+        taskId: '',
+        provider: 'jobs',
+        status: 'fail',
+        error: msg,
+        model: 'muse/image-2-0',
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setInFlight((prev) => ({ ...prev, [assetId]: false }));
+    }
+  };
+
+  const getValidAssetUrl = (id: string): string | null => {
+    const a = imageAssets[id];
+    if (a?.status === 'success' && isSafeHttpUrl(a.url) && a.url) {
+      return a.url.trim();
+    }
+    return null;
+  };
+
+  const getSceneRefAttachments = (referenceIds: string[]): { ids: string[]; urls: string[] } => {
+    const ids: string[] = [];
+    const urls: string[] = [];
+    const seenUrls = new Set<string>();
+    const addRef = (id: string) => {
+      if (urls.length >= 10) return;
+      const u = getValidAssetUrl(id);
+      if (u && !seenUrls.has(u)) {
+        seenUrls.add(u);
+        ids.push(id);
+        urls.push(u);
+      }
+    };
+    for (const id of referenceIds) addRef(id);
+    addRef(STYLE_REF_ID);
+    return { ids, urls };
+  };
+
+  const getStyleRefAttachments = (): { ids: string[]; urls: string[] } => {
+    const u = getValidAssetUrl(STYLE_REF_ID);
+    return u ? { ids: [STYLE_REF_ID], urls: [u] } : { ids: [], urls: [] };
+  };
+
+  const renderAssetPreview = (
+    asset: GeneratedAssetItem | undefined,
+    isGenerating: boolean,
+    altText: string,
+    downloadName: string,
+    linkNote: string
+  ) => {
+    if (!asset) return null;
+    return (
+      <div className="pt-1">
+        {asset.status === 'pending' && (
+          <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+            <RefreshCw className={`w-3 h-3 text-[#1D4ED8] ${isGenerating ? 'animate-spin' : ''}`} />
+            <span>
+              Rendering on <span className="font-mono">{asset.model}</span>
+              {asset.taskId ? ` (Task ${asset.taskId})` : ''}…
+            </span>
+            {asset.error && <span className="text-[#B45309]">{asset.error}</span>}
+          </div>
+        )}
+        {asset.status === 'fail' && (
+          <div className="px-3 py-2 bg-[#FEF2F2] border border-[#FECACA] rounded text-[11px] text-[#991B1B]">
+            {asset.error || 'Image generation failed on Kie.ai.'}
+          </div>
+        )}
+        {asset.status === 'success' && isSafeHttpUrl(asset.url) && (
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded flex flex-col sm:flex-row gap-3 items-start">
+            <img
+              src={asset.url}
+              alt={altText}
+              className="w-full sm:w-56 aspect-video object-cover rounded border border-slate-200 bg-white shrink-0"
+            />
+            <div className="space-y-2 text-[11px] min-w-0">
+              <div className="font-medium text-slate-900">
+                Generated via <span className="font-mono">{asset.model}</span>
+              </div>
+              <div className="text-slate-500">
+                {linkNote} Kie.ai retains links for 14 days — download keepers.
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={asset.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Open</span>
+                </a>
+                <a
+                  href={asset.url}
+                  download={downloadName}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Download</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const toggleCharacterPilot = (charId: string) => {
+    if (!data) return;
+    onUpdateStage03({
+      ...data,
+      characters: data.characters.map((c) =>
+        c.id === charId ? { ...c, isPilotTest: !c.isPilotTest } : c
+      ),
+    });
+  };
+
+  const toggleLocationPilot = (locId: string) => {
+    if (!data) return;
+    onUpdateStage03({
+      ...data,
+      locationsAndProps: data.locationsAndProps.map((l) =>
+        l.id === locId ? { ...l, isPilotTest: !l.isPilotTest } : l
+      ),
+    });
+  };
+
+  const handleCheckImageStatus = async (imageId: string, existing: GeneratedAssetItem) => {
+    if (!existing.taskId) return;
+    const epId = episode.id;
+    setInFlight((prev) => ({ ...prev, [imageId]: true }));
+    try {
+      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      onUpdateAsset(epId, 'images', imageId, {
+        ...existing,
+        status: polled.status,
+        url: polled.url || existing.url,
+        error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
+    } finally {
+      setInFlight((prev) => ({ ...prev, [imageId]: false }));
+    }
+  };
 
   if (!data) {
     return (
       <div className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-md p-10 text-center space-y-3">
-        <div className="text-xs font-mono text-slate-500">Stage 03 · Character, Style & Midjourney Prompts</div>
+        <div className="text-xs font-mono text-slate-500">Stage 03 · Character, Style &amp; Image Prompts (Muse 2.0)</div>
         <h2 className="text-lg font-semibold text-slate-900">Create Visual Bible first, then batch scene prompts</h2>
         <p className="text-sm text-slate-600 max-w-lg mx-auto">
-          Splitting the Visual Bible from scene-by-scene prompt generation ensures 40–60+ detailed 16:9 Midjourney prompts never truncate inside a single call.
+          Splitting the Visual Bible from scene-by-scene prompt generation ensures 40–60+ detailed 16:9 image prompts (Muse 2.0 / Midjourney) never truncate inside a single call.
         </p>
         <button
           type="button"
@@ -120,7 +341,7 @@ export function Stage03View({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <div className="text-xs font-mono text-slate-500">
-            EP{String(episode.episodeNumber).padStart(2, '0')} · Stage 03 · Midjourney default: {config.midjourneyParams}
+            EP{String(episode.episodeNumber).padStart(2, '0')} · Stage 03 · Style suffix: {config.midjourneyParams}
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
             Visual Bible & Scene Prompts
@@ -178,10 +399,10 @@ export function Stage03View({
           <button
             type="button"
             disabled={data.imagePrompts.length === 0}
-            onClick={onGoStage04}
+            onClick={onGoAnimation}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
-            <span>Audio & Placement</span>
+            <span>Animation Plan</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -212,16 +433,21 @@ export function Stage03View({
 
       {tab === 'prompts' && (
         <div className="space-y-5">
+          {kieConfigured === false && (
+            <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+              Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live Muse 2.0 image generation. Copy JSON works anytime.
+            </div>
+          )}
           {/* 5-Prompt Pilot Test Panel */}
           {pilotPrompts.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
-                    5-Prompt Midjourney Pilot Test {hasManualPilot ? '(Custom Selection)' : '(Auto-Selected)'}
+                    5-Prompt Visual Pilot Test {hasManualPilot ? '(Custom Selection)' : '(Auto-Selected)'}
                   </h2>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Generate these representative frames first to lock your active Midjourney version/style params (<span className="font-mono">{config.midjourneyParams}</span>), <span className="font-mono">--cref</span> character faces, and <span className="font-mono">--sref</span> palette before running all {mainPrompts.length} prompts.
+                    Generate these representative frames first in Muse 2.0 (or Midjourney with <span className="font-mono">{config.midjourneyParams}</span>) to lock character faces and palette consistency before running all {mainPrompts.length} prompts.
                   </p>
                 </div>
                 <CopyButton
@@ -295,6 +521,9 @@ export function Stage03View({
                         NUMERIC_FIN_REGEX.test(overlayText) &&
                         !VERIFIED_TAG_REGEX.test(overlayText);
                       const isMissingMultiNote = charCount >= 2 && !p.multiCharacterNote?.trim();
+                      const asset = imageAssets[p.imageId];
+                      const isGenerating = Boolean(inFlight[p.imageId]);
+                      const attachedRefs = getSceneRefAttachments(p.referenceIds);
 
                       return (
                         <div key={p.imageId} className="p-5 space-y-2.5">
@@ -306,6 +535,11 @@ export function Stage03View({
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">
                                 {p.beatId} · {p.visualForm} · Refs: {p.referenceIds.join(', ') || 'none'}
+                                {attachedRefs.ids.length > 0 && (
+                                  <>
+                                    {' '}· <span className="text-[#0F766E] font-medium">Auto-attached: {attachedRefs.ids.join(', ')}</span>
+                                  </>
+                                )}
                                 {p.referenceFilePaths && p.referenceFilePaths.length > 0 && (
                                   <>
                                     {' '}· Files: <span className="font-mono">{p.referenceFilePaths.join(', ')}</span>
@@ -313,7 +547,7 @@ export function Stage03View({
                                 )}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => togglePilotTest(p.imageId)}
@@ -326,7 +560,41 @@ export function Stage03View({
                                 {p.isPilotTest ? <CheckSquare className="w-3 h-3" /> : <Square className="w-3 h-3" />}
                                 <span>Pilot test</span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={isGenerating}
+                                onClick={() =>
+                                  void generateImageAsset(
+                                    p.imageId,
+                                    p.copyReadyPrompt,
+                                    attachedRefs.urls,
+                                    p.imageId
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                              >
+                                {isGenerating ? (
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <ImageIcon className="w-3 h-3" />
+                                )}
+                                <span>{isGenerating ? 'Generating...' : asset?.status === 'success' ? 'Regenerate' : 'Generate Image'}</span>
+                              </button>
+                              {asset?.status === 'pending' && asset.taskId && !isGenerating && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCheckImageStatus(p.imageId, asset)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  <span>Check status</span>
+                                </button>
+                              )}
                               <CopyButton text={p.copyReadyPrompt} label="Copy prompt" />
+                              <CopyButton
+                                text={buildImageJsonPayload(presets, p.copyReadyPrompt, attachedRefs.urls)}
+                                label="Copy Image JSON"
+                              />
                             </div>
                           </div>
 
@@ -358,6 +626,14 @@ export function Stage03View({
                               )}
                             </div>
                           )}
+
+                          {renderAssetPreview(
+                            asset,
+                            isGenerating,
+                            p.shotTitle,
+                            `${p.imageId}.png`,
+                            'Auto-linked to Stage 03b Animation.'
+                          )}
                         </div>
                       );
                     })}
@@ -370,95 +646,375 @@ export function Stage03View({
       )}
 
       {tab === 'characters' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {data.characters.map((c) => (
-            <div key={c.id} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">
-                    <span className="font-mono text-slate-500 mr-2">{c.id}</span>
-                    {c.name}
-                  </div>
-                  <div className="text-xs text-slate-500">{c.role} · {c.status} · {c.ageAppearance}</div>
-                </div>
-                <CopyButton text={c.referencePrompt} label="Copy ref" />
-              </div>
-              <p className="text-xs text-slate-700 leading-relaxed">{c.canonicalDescription}</p>
-              <div className="text-[11px] text-slate-600 space-y-1">
-                <div>
-                  <span className="font-medium text-slate-500">Immutable features:</span> {c.immutableFeatures}
-                </div>
-                <div>
-                  <span className="font-medium text-slate-500">Master ref file:</span>{' '}
-                  <span className="font-mono text-slate-800">
-                    {c.referenceFilePath || `03_Visual_Bible/${c.id}_REF.png`}
-                  </span>
-                </div>
-                {c.midjourneyRefNote && (
-                  <div>
-                    <span className="font-medium text-slate-500">Midjourney lock (--cref / --sref):</span>{' '}
-                    {c.midjourneyRefNote}
-                  </div>
-                )}
-              </div>
-              <pre className="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
-                {c.referencePrompt}
-              </pre>
+        <div className="space-y-4">
+          {kieConfigured === false && (
+            <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+              Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live Muse 2.0 character reference generation. Copy Image JSON works anytime.
             </div>
-          ))}
+          )}
+
+          {data.characters.length > 0 && (() => {
+            const pilotChars = data.characters.filter((c) => c.isPilotTest);
+            const displayList = pilotChars.length > 0 ? pilotChars : data.characters;
+            const styleRefs = getStyleRefAttachments();
+            return (
+              <div className="bg-white border border-slate-200 rounded-md p-5 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Character Reference Sheet Test {pilotChars.length > 0 ? `(${pilotChars.length} Selected)` : '(Generate Before Scenes)'}
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Generate each character reference once (1 credit/image on Muse 2.0). Generated URLs auto-attach to every Scene Prompt that references that character ID.
+                      {styleRefs.ids.length > 0 && (
+                        <> <span className="text-[#0F766E] font-medium">Style anchor ({STYLE_REF_ID}) will auto-attach.</span></>
+                      )}
+                    </p>
+                  </div>
+                  <CopyButton
+                    text={displayList.map((c) => `${c.id} — ${c.name}\n${c.referencePrompt}`).join('\n\n')}
+                    label={pilotChars.length > 0 ? `Copy ${pilotChars.length} pilot` : `Copy all ${displayList.length}`}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {data.characters.map((c) => {
+              const asset = imageAssets[c.id];
+              const isGenerating = Boolean(inFlight[c.id]);
+              const styleRefs = getStyleRefAttachments();
+              return (
+                <div key={c.id} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
+                  <div className="space-y-2">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        <span className="font-mono text-[#1D4ED8] mr-2">{c.id}</span>
+                        {c.name}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {c.role} · {c.status} · {c.ageAppearance}
+                        {styleRefs.ids.length > 0 && (
+                          <> · <span className="text-[#0F766E] font-medium">Auto-attached: {styleRefs.ids.join(', ')}</span></>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleCharacterPilot(c.id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border whitespace-nowrap cursor-pointer ${
+                          c.isPilotTest
+                            ? 'border-[#1D4ED8] text-[#1D4ED8] bg-[#EFF6FF]/60'
+                            : 'border-slate-200 text-slate-600 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        {c.isPilotTest ? <CheckSquare className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+                        <span>Pilot test</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() =>
+                          void generateImageAsset(
+                            c.id,
+                            c.referencePrompt,
+                            styleRefs.urls,
+                            `${c.id} (${c.name})`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        {isGenerating ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ImageIcon className="w-3 h-3" />
+                        )}
+                        <span>{isGenerating ? 'Generating...' : asset?.status === 'success' ? 'Regenerate' : 'Generate Image'}</span>
+                      </button>
+                      {asset?.status === 'pending' && asset.taskId && !isGenerating && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckImageStatus(c.id, asset)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Check status</span>
+                        </button>
+                      )}
+                      <CopyButton text={c.referencePrompt} label="Copy prompt" />
+                      <CopyButton
+                        text={buildImageJsonPayload(presets, c.referencePrompt, styleRefs.urls)}
+                        label="Copy Image JSON"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed">{c.canonicalDescription}</p>
+                  <div className="text-[11px] text-slate-600 space-y-1">
+                    <div>
+                      <span className="font-medium text-slate-500">Immutable features:</span> {c.immutableFeatures}
+                    </div>
+                    <div>
+                      <span className="font-medium text-slate-500">Master ref file:</span>{' '}
+                      <span className="font-mono text-slate-800">
+                        {c.referenceFilePath || `03_Visual_Bible/${c.id}_REF.png`}
+                      </span>
+                    </div>
+                    {c.midjourneyRefNote && (
+                      <div>
+                        <span className="font-medium text-slate-500">Midjourney lock (--cref / --sref):</span>{' '}
+                        {c.midjourneyRefNote}
+                      </div>
+                    )}
+                  </div>
+                  <pre className="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
+                    {c.referencePrompt}
+                  </pre>
+                  {renderAssetPreview(
+                    asset,
+                    isGenerating,
+                    c.name,
+                    `${c.id}_REF.png`,
+                    `Auto-linked as reference for Scene Prompts using ${c.id}.`
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
       {tab === 'locations' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {data.locationsAndProps.map((l) => (
-            <div key={l.id} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">
-                    <span className="font-mono text-slate-500 mr-2">{l.id}</span>
-                    {l.name}
-                  </div>
-                  <div className="text-xs text-slate-500">{l.kind} · Scenes: {l.usedInScenes.join(', ')}</div>
-                </div>
-                <CopyButton text={l.referencePrompt} label="Copy ref" />
-              </div>
-              <p className="text-xs text-slate-700">{l.canonicalDescription}</p>
-              <div className="text-[11px] text-slate-600">
-                <span className="font-medium text-slate-500">Master ref file:</span>{' '}
-                <span className="font-mono text-slate-800">
-                  {l.referenceFilePath || `03_Visual_Bible/${l.id}_REF.png`}
-                </span>
-              </div>
-              <pre className="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
-                {l.referencePrompt}
-              </pre>
+        <div className="space-y-4">
+          {kieConfigured === false && (
+            <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+              Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live Muse 2.0 location/prop reference generation. Copy Image JSON works anytime.
             </div>
-          ))}
-        </div>
-      )}
+          )}
 
-      {tab === 'style' && (
-        <div className="bg-white border border-slate-200 rounded-md p-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
-          {[
-            ['Line & shape language', data.styleBible.lineAndShape],
-            ['Color palette', data.styleBible.palette],
-            ['Lighting & texture', data.styleBible.lightingAndTexture],
-            ['Camera grammar', data.styleBible.cameraGrammar],
-            ['Diagrams & typography', data.styleBible.diagramAndTypography],
-            ['Prohibited drift', data.styleBible.prohibitedDrift],
-          ].map(([k, v]) => (
-            <div key={k}>
-              <div className="text-[11px] font-medium text-slate-500">{k}</div>
-              <p className="mt-1 text-slate-800 leading-relaxed">{v}</p>
-            </div>
-          ))}
-          <div className="md:col-span-2 pt-3 border-t border-slate-100">
-            <div className="text-[11px] font-medium text-slate-500">Continuity notes</div>
-            <p className="mt-1 text-slate-800 leading-relaxed">{data.continuityNotes}</p>
+          {data.locationsAndProps.length > 0 && (() => {
+            const pilotLocs = data.locationsAndProps.filter((l) => l.isPilotTest);
+            const displayList = pilotLocs.length > 0 ? pilotLocs : data.locationsAndProps;
+            const styleRefs = getStyleRefAttachments();
+            return (
+              <div className="bg-white border border-slate-200 rounded-md p-5 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Location &amp; Prop Reference Test {pilotLocs.length > 0 ? `(${pilotLocs.length} Selected)` : '(Generate Before Scenes)'}
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Generate key recurring locations/props once (1 credit/image on Muse 2.0). Generated URLs auto-attach to Scene Prompts using that ID.
+                      {styleRefs.ids.length > 0 && (
+                        <> <span className="text-[#0F766E] font-medium">Style anchor ({STYLE_REF_ID}) will auto-attach.</span></>
+                      )}
+                    </p>
+                  </div>
+                  <CopyButton
+                    text={displayList.map((l) => `${l.id} — ${l.name}\n${l.referencePrompt}`).join('\n\n')}
+                    label={pilotLocs.length > 0 ? `Copy ${pilotLocs.length} pilot` : `Copy all ${displayList.length}`}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {data.locationsAndProps.map((l) => {
+              const asset = imageAssets[l.id];
+              const isGenerating = Boolean(inFlight[l.id]);
+              const styleRefs = getStyleRefAttachments();
+              return (
+                <div key={l.id} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
+                  <div className="space-y-2">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        <span className="font-mono text-[#1D4ED8] mr-2">{l.id}</span>
+                        {l.name}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {l.kind} · Scenes: {l.usedInScenes.join(', ')}
+                        {styleRefs.ids.length > 0 && (
+                          <> · <span className="text-[#0F766E] font-medium">Auto-attached: {styleRefs.ids.join(', ')}</span></>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleLocationPilot(l.id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border whitespace-nowrap cursor-pointer ${
+                          l.isPilotTest
+                            ? 'border-[#1D4ED8] text-[#1D4ED8] bg-[#EFF6FF]/60'
+                            : 'border-slate-200 text-slate-600 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        {l.isPilotTest ? <CheckSquare className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+                        <span>Pilot test</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() =>
+                          void generateImageAsset(
+                            l.id,
+                            l.referencePrompt,
+                            styleRefs.urls,
+                            `${l.id} (${l.name})`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        {isGenerating ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ImageIcon className="w-3 h-3" />
+                        )}
+                        <span>{isGenerating ? 'Generating...' : asset?.status === 'success' ? 'Regenerate' : 'Generate Image'}</span>
+                      </button>
+                      {asset?.status === 'pending' && asset.taskId && !isGenerating && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckImageStatus(l.id, asset)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Check status</span>
+                        </button>
+                      )}
+                      <CopyButton text={l.referencePrompt} label="Copy prompt" />
+                      <CopyButton
+                        text={buildImageJsonPayload(presets, l.referencePrompt, styleRefs.urls)}
+                        label="Copy Image JSON"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-700">{l.canonicalDescription}</p>
+                  <div className="text-[11px] text-slate-600">
+                    <span className="font-medium text-slate-500">Master ref file:</span>{' '}
+                    <span className="font-mono text-slate-800">
+                      {l.referenceFilePath || `03_Visual_Bible/${l.id}_REF.png`}
+                    </span>
+                  </div>
+                  <pre className="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
+                    {l.referencePrompt}
+                  </pre>
+                  {renderAssetPreview(
+                    asset,
+                    isGenerating,
+                    l.name,
+                    `${l.id}_REF.png`,
+                    `Auto-linked as reference for Scene Prompts using ${l.id}.`
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {tab === 'style' && (() => {
+        const stylePrompt = buildStyleAnchorPrompt(data.styleBible);
+        const styleAsset = imageAssets[STYLE_REF_ID];
+        const isGeneratingStyle = Boolean(inFlight[STYLE_REF_ID]);
+        return (
+          <div className="space-y-5">
+            {kieConfigured === false && (
+              <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+                Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to generate your Master Style Anchor Frame (1 credit). Copy Image JSON works anytime.
+              </div>
+            )}
+
+            <div className="bg-white border border-slate-200 rounded-md p-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
+              {[
+                ['Line & shape language', data.styleBible.lineAndShape],
+                ['Color palette', data.styleBible.palette],
+                ['Lighting & texture', data.styleBible.lightingAndTexture],
+                ['Camera grammar', data.styleBible.cameraGrammar],
+                ['Diagrams & typography', data.styleBible.diagramAndTypography],
+                ['Prohibited drift', data.styleBible.prohibitedDrift],
+              ].map(([k, v]) => (
+                <div key={k}>
+                  <div className="text-[11px] font-medium text-slate-500">{k}</div>
+                  <p className="mt-1 text-slate-800 leading-relaxed">{v}</p>
+                </div>
+              ))}
+              <div className="md:col-span-2 pt-3 border-t border-slate-100">
+                <div className="text-[11px] font-medium text-slate-500">Continuity notes</div>
+                <p className="mt-1 text-slate-800 leading-relaxed">{data.continuityNotes}</p>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    <span className="font-mono text-[#1D4ED8] mr-2">{STYLE_REF_ID}</span>
+                    Master Style Anchor Frame (Optional · 1 credit)
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Generate one style reference frame to lock line weight, color palette, and lighting. Once generated, it auto-attaches to Characters, Locations &amp; Props, and Scene Prompts.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isGeneratingStyle}
+                    onClick={() =>
+                      void generateImageAsset(
+                        STYLE_REF_ID,
+                        stylePrompt,
+                        [],
+                        'Master Style Anchor (STYLE_REF)'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {isGeneratingStyle ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-3 h-3" />
+                    )}
+                    <span>
+                      {isGeneratingStyle
+                        ? 'Generating...'
+                        : styleAsset?.status === 'success'
+                          ? 'Regenerate'
+                          : 'Generate Image'}
+                    </span>
+                  </button>
+                  {styleAsset?.status === 'pending' && styleAsset.taskId && !isGeneratingStyle && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckImageStatus(STYLE_REF_ID, styleAsset)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Check status</span>
+                    </button>
+                  )}
+                  <CopyButton text={stylePrompt} label="Copy prompt" />
+                  <CopyButton
+                    text={buildImageJsonPayload(presets, stylePrompt)}
+                    label="Copy Image JSON"
+                  />
+                </div>
+              </div>
+              <pre className="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
+                {stylePrompt}
+              </pre>
+              {renderAssetPreview(
+                styleAsset,
+                isGeneratingStyle,
+                'Master Style Anchor Frame',
+                'STYLE_REF.png',
+                'Auto-linked as style anchor across Characters, Locations & Props, and Scene Prompts.'
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

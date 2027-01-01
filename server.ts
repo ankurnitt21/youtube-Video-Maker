@@ -393,21 +393,21 @@ app.post('/api/studio/script', async (req: Request, res: Response) => {
       config?.enforceEverydayHinglish !== false
         ? `
 MIDDLE-CLASS EVERYDAY STORYTELLING (STRICT — DEFAULT ON):
-- Audience = everyday Indian middle-class family. They want a gripping story and constant curiosity ("आगे क्या होने वाला है?"), NOT a finance lecture.
-- ZERO JARGON & ZERO ABBREVIATIONS IN SPOKEN NARRATION: NEVER speak COGS, EBITDA, PBT, PAT, CCC, DSO, DIO, DPO, ROCE, ROE, CAGR, CapEx, OpEx, YoY, QoQ, bps, B2B, D2C, GMV, or "operating margin" in spoken words! Translate every term into simple kitchen-table Hindi/Hinglish (e.g., "सामान खरीदने की असली लागत", "किराया, बिजली और कर्मचारियों का खर्च", "आखिर में जेब में बचा असली मुनाफ़ा", "दुकान के पैसे कितने दिन में वापस आते हैं", "हर साल").
-- SIMPLE ₹100 / GHAR-KA-HISAB MATH ONLY: Do NOT speak formulas, equations, ratios, or awkward decimal percentages like "14.37%" or "6.82%" inside narration. Convert them to easy mental pictures ("₹100 में से करीब ₹85 सामान वाले को, ₹10 खर्च में, और हाथ में मुश्किल से ₹5").
-- Put exact audited figures, percentages, formulas, and standalone/consolidated labels strictly inside "graphicCallout" (for the screen editor), NOT stuffed into the spoken sentence!
-- KEEP CURIOSITY ALIVE EVERY BEAT: End beats with natural everyday intrigue ("लेकिन यहीं एक पेंच है...", "अगर इतना कम बचता है, तो अगली दुकान खोलने के पैसे आए कहाँ से?").`
+- Audience = everyday Indian middle-class family. They want a gripping story and constant curiosity ("आगे क्या होने वाला है?"), NOT a dry textbook or report.
+- ZERO JARGON & ZERO ABBREVIATIONS IN SPOKEN NARRATION: NEVER speak unexplained technical or business acronyms (like COGS, EBITDA, PBT, PAT, CCC, DSO, DIO, DPO, ROCE, ROE, CAGR, CapEx, OpEx, YoY, QoQ, bps, B2B, D2C, GMV, etc.) in spoken words! Translate any jargon into simple kitchen-table Hindi/Hinglish.
+- SIMPLE MENTAL MATH ONLY (when numbers appear): Do NOT speak formulas, equations, ratios, or awkward decimal percentages like "14.37%" or "6.82%" inside narration. Convert them to easy mental pictures (e.g., "₹100 में से करीब ₹85...", "10 में से 8 लोग...").
+- Put exact audited figures, percentages, formulas, and scope labels strictly inside "graphicCallout" (for the screen editor), NOT stuffed into the spoken sentence!
+- KEEP CURIOSITY ALIVE EVERY BEAT: End beats with natural everyday intrigue ("लेकिन यहीं एक पेंच है...", "आखिर इसके पीछे असली वजह क्या थी?").`
         : '';
 
     const systemInstruction = `You are a Documentary Scriptwriter and Story Editor for an India-first Hindi/Hinglish 2D YouTube channel.
 Storytelling & Retention Rules (creative targets, not measured formulas):
-- Target roughly 60% engaging narrative & visual storytelling, 25% business/financial explanations, and 15% evidence, statistics & caveats.
-- HUMAN-FIRST, NUMBER-SECOND: Never sound like a financial report. Always create relatable curiosity first (e.g., ₹100 spend / everyday trolley / human consequence), THEN bring in the simple supporting number (with exact audited proof in graphicCallout).
-- RECURRING HUMAN THREAD: Define a clear illustrative thread (e.g. a family, shopper, worker, or everyday object — explicitly illustrative, never pretending to be real testimony) and weave it through opening, money breakdown, mechanism/supply chain, product/trade-off, competition/challenge, AND payoff. Do NOT let the protagonist disappear in the middle!
+- Target roughly 60% engaging narrative & visual storytelling, 25% clear concept/mechanism explanations, and 15% evidence, statistics & caveats.
+- HUMAN-FIRST, NUMBER-SECOND: Never sound like a dry report. Always create relatable curiosity first (everyday consequence, human question, or relatable unit), THEN bring in the simple supporting fact (with exact proof in graphicCallout).
+- RECURRING HUMAN THREAD: Define a clear illustrative thread (e.g., an everyday person, family, worker, or recurring object — explicitly illustrative, never pretending to be real testimony) and weave it through opening, middle explanations, trade-offs, challenge/turning point, AND payoff. Do NOT let the protagonist disappear in the middle!
 - VARY STORYTELLING MODES: Do NOT repeat "myth -> stat -> explain -> caveat" across every scene. Rotate storytellingMode across scenes (mystery, investigation, visual_demo, comparison, human_dilemma, business_challenge, payoff).
 - STRONG BRIDGE HOOKS: Every scene's "transition" MUST pay off the current question while sparking curiosity for the NEXT section.
-- EXPLICIT ACCOUNTING SCOPE: Set "scopeLabel" per scene (standalone / consolidated / mixed_labeled / not_applicable). Whenever Standalone and Consolidated figures appear in the same episode, add an explicit scope badge note inside "graphicCallout" so editors display it clearly on screen.
+- EXPLICIT SCOPE: Set "scopeLabel" per scene (standalone / consolidated / mixed_labeled / not_applicable). Whenever multiple entity/data scopes appear in the same episode, add an explicit scope badge note inside "graphicCallout" so editors display it clearly on screen.
 ${everydayRule}
 
 Factual & Format Rules:
@@ -543,27 +543,27 @@ app.post('/api/studio/script-polish', async (req: Request, res: Response) => {
     const everydayPolish =
       config?.enforceEverydayHinglish !== false
         ? `
-6. SIMPLE MIDDLE-CLASS LANGUAGE & ZERO JARGON IN SPEECH: Strip ALL unexplained business acronyms (COGS, EBITDA, PBT, PAT, CCC, DSO, DIO, DPO, ROCE, ROE, CAGR, CapEx, OpEx, YoY, QoQ, bps, B2B, D2C, GMV), formulas, and awkward decimal percentages (like 14.37%) out of spoken "narration". Replace them with kitchen-table Indian words and simple ₹100 / monthly-bill math (e.g., "₹100 में से करीब ₹85 सामान खरीदने में निकल जाते हैं"), keeping the exact audited numbers, percentages, formulas, and Standalone/Consolidated labels strictly inside "graphicCallout"!`
+6. SIMPLE MIDDLE-CLASS LANGUAGE & ZERO JARGON IN SPEECH: Strip ALL unexplained acronyms, formulas, and awkward decimal percentages out of spoken "narration". Replace them with everyday Indian words and simple mental math (e.g., "₹100 में से करीब ₹85..." or "10 में से 8..."), keeping exact figures, formulas, and scope labels strictly inside "graphicCallout"!`
         : '';
 
     const systemInstruction = `You are a Senior Documentary Story Editor performing a Storytelling & Retention Polish Pass on an existing Hindi/Hinglish documentary script.
 ABSOLUTE FACTUAL LOCK:
-- Keep ALL verified numbers, dates, financial figures, units, entity scopes (standalone vs consolidated), claimIds, sceneIds, and beatIds 100% EXACT and UNCHANGED in factual meaning and inside "graphicCallout". Never invent new facts, quotes, or claims.
+- Keep ALL verified numbers, dates, figures, units, entity/data scopes, claimIds, sceneIds, and beatIds 100% EXACT and UNCHANGED in factual meaning and inside "graphicCallout". Never invent new facts, quotes, or claims.
 - Do NOT rewrite this into a completely different documentary — keep the same scene structure and research backbone.
 
 WHAT TO IMPROVE (Target creative balance: ~60% narrative/visual storytelling, ~25% explanation, ~15% evidence/stats/caveats):
-1. HUMAN-FIRST NUMBERS: Whenever a beat opens cold like a financial report, lead with the relatable everyday unit/consequence FIRST, then keep the spoken math simple and place exact audited figures inside "graphicCallout".
-2. RECURRING ILLUSTRATIVE THREAD: Keep the story's illustrative protagonist/family/object (e.g. grocery trolley, family, shopkeeper) visibly active across the MIDDLE scenes (revenue breakdown, supply chain, product/category mix, competition), not just intro and outro. Always clearly illustrative, never pretending to be real customer testimony.
+1. HUMAN-FIRST NUMBERS: Whenever a beat opens cold like a dry report, lead with the relatable everyday unit/consequence FIRST, then keep spoken math simple and place exact audited figures inside "graphicCallout".
+2. RECURRING ILLUSTRATIVE THREAD: Keep the story's illustrative protagonist, family, worker, or recurring object visibly active across the MIDDLE scenes (core mechanisms, breakdowns, comparisons, trade-offs), not just intro and outro. Always clearly illustrative, never pretending to be real testimony.
 3. VARY STORYTELLING MODES: Break any repetitive "myth -> stat -> explain -> caveat" rhythm. Assign varied storytellingMode values across scenes (mystery, investigation, visual_demo, comparison, human_dilemma, business_challenge, payoff).
 4. STRONGER CURIOSITY & BRIDGE HOOKS: Keep an everyday Indian viewer wondering "आगे क्या होगा?" in every scene and upgrade each scene's "transition" into a compelling honest question leading into the next scene.
-5. VISUAL SCOPE CLARITY: Tag every scene's "scopeLabel" (standalone / consolidated / mixed_labeled / not_applicable) and make sure "graphicCallout" explicitly names "STANDALONE" or "CONSOLIDATED" whenever financial metrics appear.${everydayPolish}
+5. VISUAL SCOPE CLARITY: Tag every scene's "scopeLabel" (standalone / consolidated / mixed_labeled / not_applicable) and make sure "graphicCallout" explicitly names scope whenever financial/dataset metrics appear.${everydayPolish}
 7. PURE SPOKEN TEXT: Zero brackets, stage directions, URLs, or cues inside beat narration.
 8. Output concise bullet notes in "retentionPassNotes" explaining what was improved in each scene.`;
 
     const prompt = `
 EPISODE: ${String(episode?.title || '')}
 OPTIONAL REVIEW FEEDBACK TO ADDRESS:
-${String(customFeedback || 'Make spoken narration simple for an everyday Indian middle-class family: zero acronyms, zero formulas or decimal percentages in speech (use simple ₹100 math and keep exact figures in graphicCallout), keep recurring human thread active in middle scenes, vary storytelling modes, keep curiosity high, and label standalone vs consolidated visually.')}
+${String(customFeedback || 'Make spoken narration simple for an everyday Indian middle-class family: zero unexplained acronyms, zero formulas or decimal percentages in speech, keep the recurring human thread active in middle scenes, vary storytelling modes, keep curiosity high, and label data scope visually.')}
 
 CLAIM LEDGER (preserve accuracy strictly):
 ${JSON.stringify((stage01?.claims || []).map((c: Record<string, unknown>) => ({ id: c.id, proposition: c.proposition, scope: c.entityScope, period: c.periodDescribed, qualification: c.requiredQualification })), null, 2)}
@@ -818,16 +818,16 @@ app.post('/api/studio/visuals-scene', async (req: Request, res: Response) => {
 
     const mjParams = String(config?.midjourneyParams || '--ar 16:9 --v 6.1 --style raw');
 
-    const systemInstruction = `You are a Storyboard Artist and Midjourney Prompt Engineer for a cinematic 2D illustrated Hindi/Hinglish documentary channel (NOT an animated PowerPoint deck).
-Generate specific, beat-driven 16:9 Midjourney prompts for THIS single scene only.
+    const systemInstruction = `You are a Storyboard Artist and Visual Prompt Engineer for a cinematic 2D illustrated Hindi/Hinglish documentary channel (NOT an animated PowerPoint deck).
+Generate specific, beat-driven 16:9 image prompts (compatible with Muse 2.0 / Midjourney) for THIS single scene only.
 Rules:
 1. Visual Variety (Cinematic First): At least 70-75% of frames MUST be narrative/cinematic storytelling visuals (visualForm: scene, closeup, establishing, metaphor). Limit infographic-style frames (diagram, comparison, evidence_recreation) to at most 1 in 4 shots—only where a structured visual genuinely beats a real-world scene.
 2. IDs & Anchors: Image IDs MUST follow ${String(scene.sceneId)}_I01, ${String(scene.sceneId)}_I02, ... exactNarrationAnchor MUST be an EXACT VERBATIM substring copied character-for-character from that beat's narration text! Do NOT summarize or translate it.
 3. Reference Control: referenceIds MUST ONLY use IDs present in characters/locationsAndProps (e.g. C01, L01, P01). Populate referenceFilePaths with the exact matching file paths (e.g. 03_Visual_Bible/C01_REF.png).
-4. Multi-Character Layout: Whenever 2 or more character IDs (C01, C02, etc.) appear in the same shot, populate multiCharacterNote with explicit left/right/foreground/background placement, relative height/age, facing direction, and clothing/color separation so Midjourney does not merge faces. Leave empty string "" for solo or zero-character shots.
-5. Financial & Accounting Accuracy in Visual Metaphors: NEVER depict misleading accounting flows. For example: DO NOT show cost of goods sold (COGS) as instant cash handed directly to a supplier truck (COGS ≠ instant cash outflow; inventory & credit terms matter). DO NOT depict subset expenses (like labour or rent) as separate extra deductions outside total operating expenses. When illustrating a split, show conceptually accurate buckets or simple everyday scenes.
-6. Overlay Verification: NEVER ask Midjourney to render accurate text, Hindi lettering, charts, financial numbers, watermarks, logos, or fake official seals—specify clean blank surfaces for DaVinci Resolve overlays. If overlayNeed mentions any number, percentage, rupee figure, or financial term (COGS, EBITDA, PAT, OpEx, etc.), you MUST include either a Claim ID tag (e.g. "[CLM-003]") OR an explicit scope/definition/verify note (e.g. "scope: Standalone FY26 — verify definition before render").
-7. Midjourney Syntax: Include canonical character descriptions inline inside copyReadyPrompt and append ${mjParams} plus tailored negatives (--no text, watermark, photorealistic, 3d render, blurry, extra limbs, distorted faces, merged faces).`;
+4. Multi-Character Layout: Whenever 2 or more character IDs (C01, C02, etc.) appear in the same shot, populate multiCharacterNote with explicit left/right/foreground/background placement, relative height/age, facing direction, and clothing/color separation so characters do not merge. Leave empty string "" for solo or zero-character shots.
+5. Technical & Financial Accuracy in Visual Metaphors: NEVER depict misleading factual or accounting flows (e.g., if numeric/financial, do not conflate accrual costs with instant cash outflows or double-count subset expenses; if historical/scientific, keep era and mechanism accurate).
+6. Overlay Verification: NEVER ask the image model to render accurate text, Hindi lettering, charts, numbers, watermarks, logos, or fake official seals—specify clean blank surfaces for DaVinci Resolve overlays. If overlayNeed mentions any number, percentage, currency figure, or technical metric, you MUST include either a Claim ID tag (e.g. "[CLM-003]") OR an explicit scope/definition/verify note (e.g. "verify scope & definition before render").
+7. Prompt Syntax: Include canonical character descriptions inline inside copyReadyPrompt and append ${mjParams} plus tailored negatives (--no text, watermark, photorealistic, 3d render, blurry, extra limbs, distorted faces, merged faces).`;
 
     const prompt = `
 EPISODE: ${String(episode?.title || '')}
@@ -900,6 +900,376 @@ Produce the complete unique, cinematic-first image prompts for ${String(scene.sc
     });
 
     res.json(data);
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// STAGE 03B (Motion): AI-Selected ~25% Google Veo 3.1 Lite Image-to-Video Animation Plan
+app.post('/api/studio/animation', async (req: Request, res: Response) => {
+  if (!assertApiKey(res)) return;
+  try {
+    const { episode, stage02, stage03, targetPercent } = req.body ?? {};
+    const allPrompts = Array.isArray(stage03?.imagePrompts) ? stage03.imagePrompts : [];
+    const mainPrompts = allPrompts.filter((p: Record<string, unknown>) => !p?.isReferenceOnly);
+
+    if (mainPrompts.length === 0) {
+      res.status(400).json({ error: 'Generate Stage 03 scene image prompts first.' });
+      return;
+    }
+
+    const clampedPct = Math.max(10, Math.min(50, Math.round(Number(targetPercent) || 30)));
+    const targetCount = Math.max(1, Math.min(mainPrompts.length, Math.round((mainPrompts.length * clampedPct) / 100)));
+
+    const orderedSceneIds: string[] = [];
+    const seenSceneIds = new Set<string>();
+    for (const s of Array.isArray(stage02?.scenes) ? stage02.scenes : []) {
+      const sid = String(s?.sceneId || '').trim();
+      if (sid && !seenSceneIds.has(sid)) {
+        seenSceneIds.add(sid);
+        orderedSceneIds.push(sid);
+      }
+    }
+    for (const p of mainPrompts) {
+      const sid = String(p?.sceneId || '').trim();
+      if (sid && !seenSceneIds.has(sid)) {
+        seenSceneIds.add(sid);
+        orderedSceneIds.push(sid);
+      }
+    }
+    const hookSceneId = orderedSceneIds[0] || '';
+    const endSceneId = orderedSceneIds.length > 1 ? orderedSceneIds[orderedSceneIds.length - 1] : '';
+    const getSection = (sceneId: string): 'hook' | 'middle' | 'end' => {
+      if (hookSceneId && sceneId === hookSceneId) return 'hook';
+      if (endSceneId && sceneId === endSceneId) return 'end';
+      return 'middle';
+    };
+
+    const validPromptMap = new Map<string, Record<string, unknown>>();
+    for (const p of mainPrompts) {
+      if (p?.imageId) validPromptMap.set(String(p.imageId), p as Record<string, unknown>);
+    }
+
+    const sectionCounts = { hook: 0, middle: 0, end: 0 };
+    for (const p of mainPrompts) {
+      sectionCounts[getSection(String(p?.sceneId || ''))] += 1;
+    }
+
+    const systemInstruction = `You are a Motion Director for a 2D flat/editorial illustrated Hindi/Hinglish YouTube documentary channel.
+Your job is to pick the EXACT BEST ${targetCount} images (~${clampedPct}% of ${mainPrompts.length} total) to animate with Google Veo 3.1 Lite Image-to-Video (1080p), leaving the remaining static images for calm DaVinci Resolve camera motion (slow 100% -> 108% zoom / subtle pan) and clean overlays.
+
+Hybrid Section-Weighted Allocation (100% generic documentary retention strategy):
+- Overall video mix target: ~25%–40% animated I2V (default ~30%), ~50%–65% static 2D images + gentle zoom/pan, ~10%–15% data/callout overlays placed on static backgrounds.
+- HOOK (first scene / opening ~30–60s): target ~60% to 75% animated — stop the scroll, establish the central conflict/story, and signal high production quality immediately.
+- MIDDLE (body scenes): target ~20% to 35% animated (~65%–80% static with slow 100%->108% zoom/pan) — prioritize ONLY 2–3 high-impact emotional turning points, human reaction beats, or key visual metaphors. Leave fact/number/comparison/explanation frames static for maximum vocal and numeric clarity.
+- END (final scene / payoff & CTA ~45–90s): target ~40% to 50% animated — re-engage attention for the key takeaway, emotional payoff, and closing line.
+
+Selection Rules:
+1. Select EXACTLY ${targetCount} UNIQUE imageIds that already exist in the provided list. NEVER invent new imageIds.
+2. Follow the Hook / Middle / End section targets above as closely as the total budget (${targetCount}) allows.
+3. AVOID selecting static diagrams, comparison tables, dense text-overlay frames, or evidence cards—those animate far cleaner in DaVinci Resolve on top of static backgrounds.
+4. Set videoSection strictly to "hook", "middle", or "end" matching each image's scene.
+5. For every selected clip, YOU MUST decide the best Google Veo 3.1 Lite clip duration: strictly ONE of 4, 6, or 8 seconds (no other numbers!):
+   - Choose 4 sec for crisp transitions, quick emotional reactions, punchy hook accents, or short narration beats.
+   - Choose 6 sec for standard atmospheric scenes, subtle human actions, gentle camera push-ins, or mid-length beats.
+   - Choose 8 sec for major establishing/opening shots, key story turning points, breathing pauses, or closing payoff frames.
+   - Fill durationReason with one concise sentence explaining why 4s, 6s, or 8s fits that specific shot's pacing.
+6. For every selected clip, write a copy-ready, subtle Google Veo 3.1 Lite Image-to-Video prompt (klingPrompt):
+   - Explicitly preserve the exact 2D flat/editorial illustration style, dark clean linework, warm matte paper texture, and color palette—NEVER push toward photorealism or 3D CGI.
+   - Keep motion calm, natural, and documentary-grade (e.g., slow cinematic push-in, gentle lateral pan, soft blinking, subtle hand gesture, background movement, swaying light/shadows).
+   - NEVER ask Veo to generate on-screen Hindi text, numbers, subtitles, logos, background music, or lip-synced speech (voiceover comes separately, and any generated clip audio will be muted in DaVinci).
+   - Provide concise negativeMotion (e.g., "no photorealism, no 3D render, no face morphing, no warped hands, no extra limbs, no text, no rapid camera whip, no style drift, no spoken dialogue").`;
+
+    const compactPrompts = mainPrompts.map((p: Record<string, unknown>) => ({
+      imageId: p.imageId,
+      sceneId: p.sceneId,
+      videoSection: getSection(String(p.sceneId || '')),
+      beatId: p.beatId,
+      shotTitle: p.shotTitle,
+      visualForm: p.visualForm,
+      anchor: String(p.exactNarrationAnchor || '').slice(0, 140),
+      subjectActionEmotion: String(p.subjectActionEmotion || '').slice(0, 160),
+      settingContext: String(p.settingContext || '').slice(0, 120),
+      overlayNeed: String(p.overlayNeed || '').slice(0, 100),
+    }));
+
+    const sceneDigest = Array.isArray(stage02?.scenes)
+      ? stage02.scenes.map((s: Record<string, unknown>) => ({
+          sceneId: s.sceneId,
+          videoSection: getSection(String(s.sceneId || '')),
+          title: s.title,
+          purpose: s.purpose,
+          storytellingMode: s.storytellingMode,
+        }))
+      : [];
+
+    const prompt = `
+EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
+TARGET ANIMATED CLIPS: ${targetCount} out of ${mainPrompts.length} (${clampedPct}%)
+SECTION IMAGE COUNTS: hook=${sectionCounts.hook}, middle=${sectionCounts.middle}, end=${sectionCounts.end}
+
+SCENE CONTEXT:
+${JSON.stringify(sceneDigest, null, 2)}
+
+AVAILABLE STAGE 03 IMAGES:
+${JSON.stringify(compactPrompts, null, 2)}
+
+Choose the highest-retention ${targetCount} images following the Hook (60-75%), Middle (20-35%), and End (40-50%) hybrid mix, and produce their copy-ready Google Veo 3.1 Lite Image-to-Video prompts.`;
+
+    const schema = {
+      type: 'object',
+      properties: {
+        strategySummary: { type: 'string' },
+        clips: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              imageId: { type: 'string' },
+              sceneId: { type: 'string' },
+              beatId: { type: 'string' },
+              shotTitle: { type: 'string' },
+              durationSec: { type: 'number', enum: [4, 6, 8] },
+              durationReason: { type: 'string' },
+              videoSection: { type: 'string', enum: ['hook', 'middle', 'end'] },
+              priority: { type: 'string', enum: ['must', 'recommended'] },
+              selectionReason: { type: 'string' },
+              cameraMovement: { type: 'string' },
+              subjectMotion: { type: 'string' },
+              negativeMotion: { type: 'string' },
+              klingPrompt: { type: 'string' },
+            },
+            required: [
+              'imageId', 'sceneId', 'beatId', 'shotTitle', 'durationSec', 'durationReason', 'videoSection', 'priority',
+              'selectionReason', 'cameraMovement', 'subjectMotion', 'negativeMotion', 'klingPrompt',
+            ],
+          },
+        },
+      },
+      required: ['strategySummary', 'clips'],
+    };
+
+    const raw = await runStructuredJson<{
+      strategySummary: string;
+      clips: Array<Record<string, unknown>>;
+    }>({
+      systemInstruction,
+      input: prompt,
+      schema,
+      thinkingLevel: 'low',
+    });
+
+    // Reconcile against actual Stage 03 image IDs, dedupe, and snap strictly to 4 | 6 | 8 seconds
+    const snapVeoDuration = (val: unknown): 4 | 6 | 8 => {
+      const n = Number(val) || 6;
+      if (n <= 5) return 4;
+      if (n <= 7) return 6;
+      return 8;
+    };
+    const seen = new Set<string>();
+    const cleanClips = [];
+    for (const c of raw.clips || []) {
+      const id = String(c.imageId || '').trim();
+      const sourceImg = validPromptMap.get(id);
+      if (!sourceImg || seen.has(id)) continue;
+      seen.add(id);
+      cleanClips.push({
+        imageId: id,
+        sceneId: String(sourceImg.sceneId || c.sceneId || ''),
+        beatId: String(sourceImg.beatId || c.beatId || ''),
+        shotTitle: String(sourceImg.shotTitle || c.shotTitle || ''),
+        durationSec: snapVeoDuration(c.durationSec),
+        durationReason: String(c.durationReason || ''),
+        videoSection: getSection(String(sourceImg.sceneId || c.sceneId || '')),
+        priority: c.priority === 'must' ? 'must' : 'recommended',
+        selectionReason: String(c.selectionReason || ''),
+        cameraMovement: String(c.cameraMovement || ''),
+        subjectMotion: String(c.subjectMotion || ''),
+        negativeMotion: String(c.negativeMotion || ''),
+        klingPrompt: String(c.klingPrompt || ''),
+        enabled: true,
+      });
+    }
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      sourceScriptVersion: String(stage02?.scriptVersion || stage03?.sourceScriptVersion || 'SCRIPT_v1.0_DRAFT'),
+      targetPercent: clampedPct,
+      strategySummary: String(raw.strategySummary || ''),
+      clips: cleanClips.sort((a, b) => a.imageId.localeCompare(b.imageId)),
+    });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// STAGE 04 (Music): AI-Based Generic Scene Music & Automatic dB Ducking Plan
+app.post('/api/studio/music', async (req: Request, res: Response) => {
+  if (!assertApiKey(res)) return;
+  try {
+    const { episode, stage02, stage03 } = req.body ?? {};
+    const scenes = Array.isArray(stage02?.scenes) ? stage02.scenes : [];
+    if (scenes.length === 0) {
+      res.status(400).json({ error: 'Generate Stage 02 script scenes first.' });
+      return;
+    }
+
+    const sceneDigest = scenes.map((s: Record<string, unknown>) => {
+      const beats = Array.isArray(s.beats) ? s.beats : [];
+      const narrationSample = beats
+        .map((b: Record<string, unknown>) => String(b.narration || ''))
+        .join(' ')
+        .slice(0, 500);
+      const callouts = beats
+        .map((b: Record<string, unknown>) => String(b.graphicCallout || ''))
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 260);
+      return {
+        sceneId: String(s.sceneId || ''),
+        title: String(s.title || ''),
+        purpose: String(s.purpose || ''),
+        storytellingMode: String(s.storytellingMode || ''),
+        durationSec: Number(s.targetDurationSec) || 0,
+        narrationSample,
+        graphicCallouts: callouts,
+      };
+    });
+
+    const musicHintsFromStage03 = Array.isArray(stage03?.imagePrompts)
+      ? stage03.imagePrompts
+          .filter((p: Record<string, unknown>) => !p?.isReferenceOnly)
+          .slice(0, 60)
+          .map((p: Record<string, unknown>) => `${p.sceneId}:${p.visualForm}`)
+          .join(', ')
+      : '';
+
+    const systemInstruction = `You are a Documentary Sound Designer & Music Supervisor for an India-first Hindi/Hinglish 2D YouTube channel.
+Voiceover (ElevenLabs V4) plays on Track A1 throughout the video. Background music goes on Track A2 and automatically ducks via DaVinci Resolve Fairlight sidechain compression whenever A1 speaks.
+
+Your task is 100% GENERIC — adapt to ANY topic (history, science, business, geopolitics, biography, tech, society, policy).
+For EVERY SINGLE sceneId in the input, decide:
+1. useMusic: "USE" | "MINIMAL" | "OFF"
+   - Use "USE" for hooks, emotional storytelling, human moments, mysteries, major reveals, climaxes, and warm endings (or whenever the scene notes explicitly imply music/mood).
+   - Use "MINIMAL" for light conceptual explanations or moderate comparisons needing subtle neutral pacing.
+   - Use "OFF" for dense data/numbers/evidence/accounting breakdowns or sharp silence beats where absolute vocal clarity hits harder.
+2. trackSlot: Reuse ONLY 2–3 cohesive instrumental track beds across the entire episode (e.g., "Track A — Warm Storytelling Bed", "Track B — Investigative Tension Pulse", "Track C — Reflective Outro") or "NONE" when OFF.
+3. musicPrompt: A concise, instrumental-only prompt (no vocals, no lyrics) usable in Suno, Google Lyria, or YouTube Audio Library search (include tempo, instruments, mood, e.g., "Minimal soft acoustic piano and warm felt pad, 76 BPM, subtle documentary underscore, no vocals, no drums"). Empty string "" when OFF.
+4. speakingDb: Exact level while ElevenLabs is speaking (e.g. "-25 dB", "-26 dB", "-28 dB", "-30 dB", or "Mute" when OFF).
+5. pauseDb: Exact level during natural breaths/pauses (e.g. "-16 dB", "-18 dB", "-20 dB", "-22 dB", or "Mute" when OFF).
+6. fadeSpec: Clean transition spec (e.g., "Fade in 1.0s · Out 1.5s" or "Hard cut silence").
+7. reason: Short scene-specific reason based strictly on THIS scene's mood, pacing, and data density.
+8. sfxHint: Subtle optional SFX/ambience idea (max 8 words, e.g., "soft city ambience" or "single subtle tick on reveal"), or "None".
+
+Also return:
+- overallAudioStrategy (1–2 clear sentences for the whole episode)
+- duckingPreset (speakingTargetDb, pauseTargetDb, sidechainThresholdDb e.g. "-30 dB", ratio e.g. "4:1", releaseMs e.g. 400).`;
+
+    const prompt = `
+EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
+VISUAL MIX SUMMARY (Stage 03): ${musicHintsFromStage03 || 'Not generated yet'}
+
+SCENES TO SCORE (return EXACTLY one cue per sceneId, in order):
+${JSON.stringify(sceneDigest, null, 2)}`;
+
+    const schema = {
+      type: 'object',
+      properties: {
+        overallAudioStrategy: { type: 'string' },
+        duckingPreset: {
+          type: 'object',
+          properties: {
+            speakingTargetDb: { type: 'string' },
+            pauseTargetDb: { type: 'string' },
+            sidechainThresholdDb: { type: 'string' },
+            ratio: { type: 'string' },
+            releaseMs: { type: 'number' },
+          },
+          required: ['speakingTargetDb', 'pauseTargetDb', 'sidechainThresholdDb', 'ratio', 'releaseMs'],
+        },
+        cues: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              sceneId: { type: 'string' },
+              sceneTitle: { type: 'string' },
+              useMusic: { type: 'string', enum: ['USE', 'MINIMAL', 'OFF'] },
+              moodLabel: { type: 'string' },
+              trackSlot: { type: 'string' },
+              musicPrompt: { type: 'string' },
+              speakingDb: { type: 'string' },
+              pauseDb: { type: 'string' },
+              fadeSpec: { type: 'string' },
+              reason: { type: 'string' },
+              sfxHint: { type: 'string' },
+            },
+            required: [
+              'sceneId', 'sceneTitle', 'useMusic', 'moodLabel', 'trackSlot',
+              'musicPrompt', 'speakingDb', 'pauseDb', 'fadeSpec', 'reason', 'sfxHint',
+            ],
+          },
+        },
+      },
+      required: ['overallAudioStrategy', 'duckingPreset', 'cues'],
+    };
+
+    const raw = await runStructuredJson<{
+      overallAudioStrategy: string;
+      duckingPreset: Record<string, unknown>;
+      cues: Array<Record<string, unknown>>;
+    }>({
+      systemInstruction,
+      input: prompt,
+      schema,
+      thinkingLevel: 'low',
+    });
+
+    // Strictly reconcile 1-to-1 against actual Stage 02 sceneIds
+    const cueById = new Map<string, Record<string, unknown>>();
+    for (const c of raw.cues || []) {
+      const id = String(c.sceneId || '').trim();
+      if (id && !cueById.has(id)) cueById.set(id, c);
+    }
+
+    const cleanCues = scenes.map((s: Record<string, unknown>) => {
+      const sid = String(s.sceneId || '');
+      const title = String(s.title || sid);
+      const found = cueById.get(sid);
+      const rawUse = String(found?.useMusic || 'MINIMAL').toUpperCase();
+      const useMusic: 'USE' | 'MINIMAL' | 'OFF' =
+        rawUse === 'USE' || rawUse === 'OFF' ? rawUse : 'MINIMAL';
+      return {
+        sceneId: sid,
+        sceneTitle: title,
+        useMusic,
+        moodLabel: String(found?.moodLabel || (useMusic === 'OFF' ? 'Silence (Voiceover Only)' : 'Subtle Underscore')),
+        trackSlot: String(found?.trackSlot || (useMusic === 'OFF' ? 'NONE' : 'Track A — Neutral Bed')),
+        musicPrompt: useMusic === 'OFF' ? '' : String(found?.musicPrompt || ''),
+        speakingDb: useMusic === 'OFF' ? 'Mute' : String(found?.speakingDb || '-28 dB'),
+        pauseDb: useMusic === 'OFF' ? 'Mute' : String(found?.pauseDb || '-19 dB'),
+        fadeSpec: String(found?.fadeSpec || (useMusic === 'OFF' ? 'Fade out 0.8s' : 'Fade in 1.0s · Out 1.5s')),
+        reason: String(found?.reason || 'Auto-balanced for voiceover clarity and scene pacing.'),
+        sfxHint: String(found?.sfxHint || 'None'),
+      };
+    });
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      sourceScriptVersion: String(stage02?.scriptVersion || 'SCRIPT_v1.0_DRAFT'),
+      sourceEngine: 'ai',
+      overallAudioStrategy: String(raw.overallAudioStrategy || ''),
+      duckingPreset: {
+        speakingTargetDb: String(raw.duckingPreset?.speakingTargetDb || '-26 to -28 dB'),
+        pauseTargetDb: String(raw.duckingPreset?.pauseTargetDb || '-16 to -19 dB'),
+        sidechainThresholdDb: String(raw.duckingPreset?.sidechainThresholdDb || '-30 dB'),
+        ratio: String(raw.duckingPreset?.ratio || '4:1'),
+        releaseMs: Math.max(150, Math.min(1200, Math.round(Number(raw.duckingPreset?.releaseMs) || 400))),
+      },
+      cues: cleanCues,
+    });
   } catch (err) {
     const formatted = formatError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -1307,6 +1677,567 @@ Flag concrete issues with exact Gate, Severity (Critical/Major/Minor), Status (F
       aiAuditSummary: data.summary,
       aiFindings: data.findings,
     });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// =============================================================================
+// KIE.AI SERVER-SIDE MEDIA PROXY (Images, Video/Animation, ElevenLabs V4 TTS)
+// Strictly reads process.env.KIE_API_KEY server-side — never exposed to client.
+// =============================================================================
+const KIE_BASE_URL = 'https://api.kie.ai';
+
+function getKieKey(): string {
+  const raw = String(process.env.KIE_API_KEY || '').trim();
+  if (!raw || raw === 'xx' || raw === 'MY_KIE_API_KEY') return '';
+  return raw;
+}
+
+function assertKieKey(res: Response): string | null {
+  const key = getKieKey();
+  if (!key) {
+    res.status(400).json({
+      error: 'KIE_API_KEY is not configured. Add KIE_API_KEY in AI Studio Secrets, then retry.',
+    });
+    return null;
+  }
+  return key;
+}
+
+function sanitizeHttpUrls(raw: unknown, maxCount = 10): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const s = String(item || '').trim();
+    if (!s) continue;
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        out.push(parsed.toString());
+        if (out.length >= maxCount) break;
+      }
+    } catch {
+      // skip invalid URLs
+    }
+  }
+  return out;
+}
+
+function extractUrlsFromKieResult(payload: unknown): string[] {
+  const urls: string[] = [];
+  const pushIfUrl = (v: unknown) => {
+    if (typeof v === 'string' && (v.startsWith('https://') || v.startsWith('http://'))) {
+      if (!urls.includes(v)) urls.push(v);
+    }
+  };
+  const visit = (obj: unknown) => {
+    if (!obj) return;
+    if (typeof obj === 'string') {
+      const trimmed = obj.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          visit(JSON.parse(trimmed));
+          return;
+        } catch {
+          // not JSON
+        }
+      }
+      pushIfUrl(trimmed);
+      return;
+    }
+    if (Array.isArray(obj)) {
+      for (const x of obj) visit(x);
+      return;
+    }
+    if (typeof obj === 'object') {
+      const rec = obj as Record<string, unknown>;
+      for (const k of ['resultUrls', 'originUrls', 'video_url', 'audio_url', 'image_url', 'url', 'mediaUrl']) {
+        if (k in rec) visit(rec[k]);
+      }
+      if ('resultJson' in rec) visit(rec.resultJson);
+      if ('response' in rec) visit(rec.response);
+      if ('info' in rec) visit(rec.info);
+    }
+  };
+  visit(payload);
+  return urls;
+}
+
+async function callKieJson(
+  url: string,
+  options: { method: 'GET' | 'POST'; apiKey: string; body?: Record<string, unknown> }
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await fetch(url, {
+    method: options.method,
+    headers: {
+      Authorization: `Bearer ${options.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  });
+  const text = await response.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = { msg: text.slice(0, 300) || `HTTP ${response.status}` };
+  }
+  return { status: response.status, json };
+}
+
+app.get('/api/kie/health', (_req: Request, res: Response) => {
+  res.json({ configured: Boolean(getKieKey()) });
+});
+
+interface RawKiePricingRecord {
+  modelDescription?: string;
+  interfaceType?: string;
+  provider?: string;
+  creditPrice?: string | number;
+  creditUnit?: string;
+  usdPrice?: string | number;
+  falPrice?: string | number;
+  discountRate?: string | number;
+  anchor?: string;
+}
+
+async function fetchKiePricingByKeyword(keyword: string): Promise<RawKiePricingRecord[]> {
+  const response = await fetch(`${KIE_BASE_URL}/client/v1/model-pricing/page`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pageNum: 1,
+      pageSize: 100,
+      modelDescription: keyword,
+      interfaceType: '',
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`Pricing API HTTP ${response.status}`);
+  }
+  const parsed = JSON.parse(text) as {
+    code?: number;
+    msg?: string;
+    data?: { records?: RawKiePricingRecord[]; list?: RawKiePricingRecord[] };
+  };
+  if (Number(parsed.code) && Number(parsed.code) !== 200) {
+    throw new Error(parsed.msg || `Pricing API error (${parsed.code})`);
+  }
+  return parsed.data?.records || parsed.data?.list || [];
+}
+
+app.get('/api/kie/pricing', async (_req: Request, res: Response) => {
+  const apiKey = getKieKey();
+  res.setHeader('Cache-Control', 'no-store');
+
+  let creditBalance: number | null = null;
+  let creditError: string | undefined;
+  let pricingError: string | undefined;
+
+  const creditPromise = apiKey
+    ? callKieJson(`${KIE_BASE_URL}/api/v1/chat/credit`, { method: 'GET', apiKey })
+        .then(({ status, json }) => {
+          if (status < 400 && (!Number(json.code) || Number(json.code) === 200)) {
+            const val = Number(json.data);
+            creditBalance = Number.isFinite(val) ? val : null;
+          } else {
+            creditError = String(json.msg || json.message || `Credit check HTTP ${status}`);
+          }
+        })
+        .catch((err) => {
+          creditError = err instanceof Error ? err.message : 'Credit balance fetch failed.';
+        })
+    : Promise.resolve();
+
+  const keywords = ['elevenlabs', 'muse', 'veo', 'grok-imagine'];
+  let allRecords: RawKiePricingRecord[] = [];
+  const pricingPromise = Promise.all(
+    keywords.map((kw) => fetchKiePricingByKeyword(kw))
+  )
+    .then((groups) => {
+      const seen = new Set<string>();
+      for (const group of groups) {
+        for (const r of group) {
+          const desc = String(r.modelDescription || '').trim();
+          const unit = String(r.creditUnit || '').trim();
+          const key = `${desc}|${unit}`;
+          if (!desc || seen.has(key)) continue;
+          seen.add(key);
+          allRecords.push(r);
+        }
+      }
+    })
+    .catch((err) => {
+      pricingError = err instanceof Error ? err.message : 'Live pricing fetch failed.';
+    });
+
+  await Promise.all([creditPromise, pricingPromise]);
+
+  const toCleanRows = (predicate: (descLower: string) => boolean) =>
+    allRecords
+      .filter((r) => predicate(String(r.modelDescription || '').toLowerCase()))
+      .map((r) => ({
+        modelDescription: String(r.modelDescription || ''),
+        creditPrice: String(r.creditPrice ?? ''),
+        creditUnit: String(r.creditUnit || ''),
+        usdPrice: String(r.usdPrice ?? ''),
+        falPrice: r.falPrice !== undefined && r.falPrice !== null ? String(r.falPrice) : '',
+        discountRate:
+          r.discountRate !== undefined && r.discountRate !== null ? Number(r.discountRate) : null,
+      }));
+
+  const models = [
+    {
+      id: 'elevenlabs-v4',
+      label: 'ElevenLabs V4 (TTS)',
+      category: 'Audio / Voiceover',
+      endpoint: 'POST /api/v1/jobs/createTask',
+      modelKey: 'elevenlabs/text-to-speech-v4',
+      requiredParams: ['text (max 10,000 chars)'],
+      optionalParams: ['voice', 'stability (0–1)', 'similarity_boost (0–1)'],
+      notes: 'Used in Stage 04 Voiceover Scripts (V4 Auto-Tagged or Clean Words).',
+      pricingRows: toCleanRows((d) => d.includes('elevenlabs') && d.includes('v4')),
+    },
+    {
+      id: 'muse-image-2.0',
+      label: 'Muse Image 2.0',
+      category: 'Image Generation',
+      endpoint: 'POST /api/v1/jobs/createTask',
+      modelKey: 'muse/image-2-0',
+      requiredParams: ['prompt'],
+      optionalParams: ['aspect_ratio', 'resolution (1K | 2K)', 'output_format (png | webp | jpg)', 'images[] (ref URLs)'],
+      notes: 'Used in Stage 03 (Style/Characters/Locations/Scenes) & Stage 05 (Thumbnails). Auto-attaches generated ref URLs.',
+      pricingRows: toCleanRows((d) => d.includes('muse image 2.0')),
+    },
+    {
+      id: 'veo-3.1-lite',
+      label: 'Google Veo 3.1 Lite',
+      category: 'Video / Animation',
+      endpoint: 'POST /api/v1/veo/generate',
+      modelKey: 'veo3_lite',
+      requiredParams: ['prompt', 'aspect_ratio (16:9 | 9:16)'],
+      optionalParams: ['imageUrls[] (start/ref frame URLs)'],
+      notes: 'Default Stage 03b video engine. Dedicated polling via GET /api/v1/veo/record-info.',
+      pricingRows: toCleanRows((d) => d.includes('veo 3.1') && d.includes('lite')),
+    },
+    {
+      id: 'grok-imagine',
+      label: 'Grok Imagine (I2V)',
+      category: 'Video / Animation',
+      endpoint: 'POST /api/v1/jobs/createTask',
+      modelKey: 'grok-imagine/image-to-video',
+      requiredParams: ['prompt'],
+      optionalParams: ['image_urls[]', 'mode (normal | fun | spicy)', 'aspect_ratio', 'resolution (480p | 720p | 1080p)', 'duration (2–10s)', 'nsfw_checker'],
+      notes: 'Switchable in AI Model Controller above. Supports image-to-video with custom duration.',
+      pricingRows: toCleanRows((d) => d.includes('grok-imagine, image-to-video')),
+    },
+    {
+      id: 'grok-imagine-1.5-preview',
+      label: 'Grok Imagine Video 1.5 Preview',
+      category: 'Video / Animation',
+      endpoint: 'POST /api/v1/jobs/createTask',
+      modelKey: 'grok-imagine-video-1-5-preview',
+      requiredParams: ['prompt'],
+      optionalParams: ['image_urls[]', 'aspect_ratio', 'resolution (480p | 720p | 1080p)', 'duration (2–10s)', 'enable_audio', 'nsfw_checker'],
+      notes: 'Switchable in AI Model Controller above. Reference-capable video preview model.',
+      pricingRows: toCleanRows((d) => d.includes('grok-imagine-video-1-5-preview')),
+    },
+    {
+      id: 'muse-video-2.0',
+      label: 'Muse Video 2.0',
+      category: 'Video / Animation',
+      endpoint: 'POST /api/v1/jobs/createTask',
+      modelKey: 'muse/video-2-0',
+      requiredParams: ['prompt (@Image1 auto-prefixed)'],
+      optionalParams: ['reference_images[] (NOT image_urls)', 'ratio (16:9 | 9:16 | 1:1)', 'resolution (720p)', 'duration (4–30s)'],
+      notes: 'Switchable in AI Model Controller above. Uses reference_images[] with @Image1 anchor.',
+      pricingRows: toCleanRows((d) => d.includes('muse video 2.0')),
+    },
+  ];
+
+  res.json({
+    fetchedAt: new Date().toISOString(),
+    configured: Boolean(apiKey),
+    creditBalance,
+    creditError,
+    pricingError,
+    models,
+  });
+});
+
+app.post('/api/kie/tts', async (req: Request, res: Response) => {
+  const apiKey = assertKieKey(res);
+  if (!apiKey) return;
+  try {
+    const { text, voice, stability, similarity_boost } = req.body ?? {};
+    const cleanText = String(text || '').trim();
+    const cleanVoice = String(voice || 'ktkP7Nsj67dw2zcplQYt').trim();
+    if (!cleanText) {
+      res.status(400).json({ error: 'Narration text is required.' });
+      return;
+    }
+    if (cleanText.length > 10000) {
+      res.status(400).json({ error: 'Text exceeds ElevenLabs V4 10,000-character limit per task.' });
+      return;
+    }
+
+    const inputPayload = {
+      text: cleanText,
+      voice: cleanVoice,
+      stability: Math.max(0, Math.min(1, Number.isFinite(Number(stability)) ? Number(stability) : 0.42)),
+      similarity_boost: Math.max(
+        0,
+        Math.min(1, Number.isFinite(Number(similarity_boost)) ? Number(similarity_boost) : 0.75)
+      ),
+    };
+
+    const { status, json } = await callKieJson(`${KIE_BASE_URL}/api/v1/jobs/createTask`, {
+      method: 'POST',
+      apiKey,
+      body: {
+        model: 'elevenlabs/text-to-speech-v4',
+        input: inputPayload,
+      },
+    });
+
+    const dataObj = (json.data || {}) as Record<string, unknown>;
+    const taskId = String(dataObj.taskId || '');
+    if (status >= 400 || (Number(json.code) && Number(json.code) !== 200) || !taskId) {
+      res.status(status >= 400 ? status : 502).json({
+        error: String(json.msg || json.message || 'Failed to create ElevenLabs V4 task on Kie.ai.'),
+      });
+      return;
+    }
+    res.json({ taskId, provider: 'jobs', model: 'elevenlabs/text-to-speech-v4' });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/kie/image', async (req: Request, res: Response) => {
+  const apiKey = assertKieKey(res);
+  if (!apiKey) return;
+  try {
+    const { prompt, aspect_ratio, resolution, output_format, images } = req.body ?? {};
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'Image prompt is required.' });
+      return;
+    }
+    const safeImages = sanitizeHttpUrls(images, 10);
+    const allowedAspect = new Set(['Auto', '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
+    const chosenRatio = allowedAspect.has(String(aspect_ratio)) ? String(aspect_ratio) : '16:9';
+    const chosenRes = String(resolution) === '1K' ? '1K' : '2K';
+    const chosenFmt = ['png', 'webp', 'jpg'].includes(String(output_format)) ? String(output_format) : 'png';
+
+    const inputPayload: Record<string, unknown> = {
+      prompt: cleanPrompt,
+      aspect_ratio: chosenRatio,
+      resolution: chosenRes,
+      output_format: chosenFmt,
+    };
+    if (safeImages.length > 0) inputPayload.images = safeImages;
+
+    const { status, json } = await callKieJson(`${KIE_BASE_URL}/api/v1/jobs/createTask`, {
+      method: 'POST',
+      apiKey,
+      body: {
+        model: 'muse/image-2-0',
+        input: inputPayload,
+      },
+    });
+
+    const dataObj = (json.data || {}) as Record<string, unknown>;
+    const taskId = String(dataObj.taskId || '');
+    if (status >= 400 || (Number(json.code) && Number(json.code) !== 200) || !taskId) {
+      res.status(status >= 400 ? status : 502).json({
+        error: String(json.msg || json.message || 'Failed to create Muse Image 2.0 task on Kie.ai.'),
+      });
+      return;
+    }
+    res.json({ taskId, provider: 'jobs', model: 'muse/image-2-0' });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/kie/video', async (req: Request, res: Response) => {
+  const apiKey = assertKieKey(res);
+  if (!apiKey) return;
+  try {
+    const { activeModel, prompt, duration, imageUrls, presets } = req.body ?? {};
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'Video prompt is required.' });
+      return;
+    }
+    const safeUrls = sanitizeHttpUrls(imageUrls, 10);
+    const chosenModel = String(activeModel || 'veo-3.1-lite');
+
+    // Google Veo 3.1 Lite uses its dedicated /api/v1/veo/generate endpoint
+    if (chosenModel === 'veo-3.1-lite') {
+      const ratio = String(presets?.veo?.ratio || '16:9');
+      const aspectRatio = ratio === '9:16' ? '9:16' : '16:9';
+      const veoBody: Record<string, unknown> = {
+        model: 'veo3_lite',
+        prompt: cleanPrompt,
+        aspect_ratio: aspectRatio,
+      };
+      if (safeUrls.length > 0) veoBody.imageUrls = safeUrls;
+
+      const { status, json } = await callKieJson(`${KIE_BASE_URL}/api/v1/veo/generate`, {
+        method: 'POST',
+        apiKey,
+        body: veoBody,
+      });
+
+      const dataObj = (json.data || {}) as Record<string, unknown>;
+      const taskId = String(dataObj.taskId || '');
+      if (status >= 400 || (Number(json.code) && Number(json.code) !== 200) || !taskId) {
+        res.status(status >= 400 ? status : 502).json({
+          error: String(json.msg || json.message || 'Failed to create Google Veo 3.1 Lite task on Kie.ai.'),
+        });
+        return;
+      }
+      res.json({ taskId, provider: 'veo', model: 'veo3_lite' });
+      return;
+    }
+
+    // Other models use unified /api/v1/jobs/createTask
+    let kieModel = 'muse/video-2-0';
+    let inputPayload: Record<string, unknown> = {};
+
+    if (chosenModel === 'muse-video-2.0') {
+      kieModel = 'muse/video-2-0';
+      const dur = Math.max(4, Math.min(30, Math.round(Number(duration || presets?.museVideo?.duration || 6))));
+      const promptWithRef =
+        safeUrls.length > 0 && !cleanPrompt.includes('@Image1')
+          ? `Use @Image1 as the exact starting frame and preserve its 2D illustration style. ${cleanPrompt}`
+          : cleanPrompt;
+      inputPayload = {
+        prompt: promptWithRef,
+        ratio: String(presets?.museVideo?.ratio || '16:9'),
+        resolution: '720p',
+        duration: dur,
+      };
+      if (safeUrls.length > 0) inputPayload.reference_images = safeUrls;
+    } else if (chosenModel === 'grok-imagine') {
+      kieModel = 'grok-imagine/image-to-video';
+      inputPayload = {
+        prompt: cleanPrompt,
+        mode: String(presets?.grokImagine?.mode || 'normal'),
+        aspect_ratio: String(presets?.grokImagine?.aspect_ratio || '16:9'),
+        resolution: String(presets?.grokImagine?.resolution || '1080p'),
+        duration: Math.max(2, Math.min(10, Math.round(Number(duration || presets?.grokImagine?.duration || 6)))),
+        nsfw_checker: Boolean(presets?.grokImagine?.nsfw_checker ?? true),
+      };
+      if (safeUrls.length > 0) inputPayload.image_urls = safeUrls;
+    } else if (chosenModel === 'grok-imagine-1.5-preview') {
+      kieModel = 'grok-imagine-video-1-5-preview';
+      inputPayload = {
+        prompt: cleanPrompt,
+        aspect_ratio: String(presets?.grokPreview15?.aspect_ratio || '16:9'),
+        resolution: String(presets?.grokPreview15?.resolution || '720p'),
+        enable_audio: Boolean(presets?.grokPreview15?.enable_audio ?? false),
+        duration: Math.max(2, Math.min(10, Math.round(Number(duration || presets?.grokPreview15?.duration || 8)))),
+        nsfw_checker: Boolean(presets?.grokPreview15?.nsfw_checker ?? true),
+      };
+      if (safeUrls.length > 0) inputPayload.image_urls = safeUrls;
+    } else {
+      res.status(400).json({ error: `Unsupported video model: ${chosenModel}` });
+      return;
+    }
+
+    const { status, json } = await callKieJson(`${KIE_BASE_URL}/api/v1/jobs/createTask`, {
+      method: 'POST',
+      apiKey,
+      body: { model: kieModel, input: inputPayload },
+    });
+    const dataObj = (json.data || {}) as Record<string, unknown>;
+    const taskId = String(dataObj.taskId || '');
+    if (status >= 400 || (Number(json.code) && Number(json.code) !== 200) || !taskId) {
+      res.status(status >= 400 ? status : 502).json({
+        error: String(json.msg || json.message || `Failed to create ${kieModel} task on Kie.ai.`),
+      });
+      return;
+    }
+    res.json({ taskId, provider: 'jobs', model: kieModel });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.get('/api/kie/status', async (req: Request, res: Response) => {
+  const apiKey = assertKieKey(res);
+  if (!apiKey) return;
+  try {
+    const taskId = String(req.query.taskId || '').trim();
+    const provider = String(req.query.provider || 'jobs') === 'veo' ? 'veo' : 'jobs';
+    if (!taskId || !/^[a-zA-Z0-9_-]{3,160}$/.test(taskId)) {
+      res.status(400).json({ error: 'Valid taskId query parameter is required.' });
+      return;
+    }
+
+    if (provider === 'veo') {
+      const { status, json } = await callKieJson(
+        `${KIE_BASE_URL}/api/v1/veo/record-info?taskId=${encodeURIComponent(taskId)}`,
+        { method: 'GET', apiKey }
+      );
+      if (status >= 400 || (Number(json.code) && Number(json.code) !== 200)) {
+        res.status(status >= 400 ? status : 502).json({
+          error: String(json.msg || json.message || 'Veo status check failed.'),
+        });
+        return;
+      }
+      const dataObj = (json.data || {}) as Record<string, unknown>;
+      const flag = Number(dataObj.successFlag);
+      const urls = extractUrlsFromKieResult(dataObj);
+      if (flag === 1 && urls.length > 0) {
+        res.json({ taskId, status: 'success', url: urls[0], urls });
+      } else if (flag === 2 || flag === 3) {
+        res.json({
+          taskId,
+          status: 'fail',
+          error: String(dataObj.errorMessage || dataObj.failMsg || 'Veo generation failed.'),
+        });
+      } else {
+        res.json({ taskId, status: 'pending' });
+      }
+      return;
+    }
+
+    const { status, json } = await callKieJson(
+      `${KIE_BASE_URL}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
+      { method: 'GET', apiKey }
+    );
+    if (status >= 400 || (Number(json.code) && Number(json.code) !== 200)) {
+      res.status(status >= 400 ? status : 502).json({
+        error: String(json.msg || json.message || 'Kie task status check failed.'),
+      });
+      return;
+    }
+    const dataObj = (json.data || {}) as Record<string, unknown>;
+    const rawState = String(dataObj.state || dataObj.taskStatus || '').toLowerCase();
+    const urls = extractUrlsFromKieResult(dataObj);
+
+    if ((rawState === 'success' || rawState === 'completed') && urls.length > 0) {
+      res.json({ taskId, status: 'success', url: urls[0], urls });
+    } else if (rawState === 'fail' || rawState === 'failed' || rawState === 'error') {
+      res.json({
+        taskId,
+        status: 'fail',
+        error: String(dataObj.failMsg || dataObj.errorMessage || 'Generation failed on Kie.ai.'),
+      });
+    } else {
+      res.json({ taskId, status: 'pending' });
+    }
   } catch (err) {
     const formatted = formatError(err);
     res.status(formatted.status).json({ error: formatted.message });

@@ -42,6 +42,7 @@ export type StudioView =
   | 'stage01'
   | 'stage02'
   | 'stage03'
+  | 'animation'
   | 'stage04'
   | 'stage05'
   | 'stage06'
@@ -81,6 +82,59 @@ export interface ChannelConfig {
   enforceInauthenticContentRule: boolean;
   allowAiSyntheticDisclosureReview: boolean;
   enforceEverydayHinglish: boolean;
+  modelPresets?: ModelPresets;
+}
+
+export type VideoModelId =
+  | 'veo-3.1-lite'
+  | 'grok-imagine'
+  | 'grok-imagine-1.5-preview'
+  | 'muse-video-2.0';
+
+export interface ModelPresets {
+  tts: {
+    model: string;
+    voice: string;
+    stability: number;
+    similarity_boost: number;
+    audio_effects_enabled: boolean;
+  };
+  image: {
+    model: string;
+    aspect_ratio: '16:9' | '3:2' | '1:1' | '9:16';
+    resolution: '1K' | '2K' | '4K';
+    output_format: 'png' | 'jpg' | 'webp';
+    nsfw_checker: boolean;
+  };
+  video: {
+    activeModel: VideoModelId;
+    veo: {
+      generationType: 'Image to Video' | 'Text to Video' | 'Reference to Video';
+      ratio: 'Auto' | '16:9' | '9:16';
+      resolution: '720p' | '1080p' | '4k';
+      defaultDuration: 4 | 6 | 8;
+    };
+    grokImagine: {
+      mode: 'normal' | 'fun' | 'spicy';
+      aspect_ratio: '16:9' | '2:3' | '1:1' | 'auto';
+      resolution: '480p' | '720p' | '1080p';
+      duration: number;
+      nsfw_checker: boolean;
+    };
+    grokPreview15: {
+      aspect_ratio: 'auto' | '16:9' | '9:16';
+      resolution: '480p' | '720p' | '1080p';
+      duration: number;
+      enable_audio: boolean;
+      nsfw_checker: boolean;
+    };
+    museVideo: {
+      ratio: '16:9' | '9:16' | '1:1';
+      resolution: '720p';
+      duration: 5 | 10;
+      nsfw_checker: boolean;
+    };
+  };
 }
 
 export interface ResearchSource {
@@ -251,6 +305,7 @@ export interface CharacterProfile {
   referenceFilePath?: string;
   midjourneyRefNote?: string;
   usedInScenes: string[];
+  isPilotTest?: boolean;
 }
 
 export interface LocationPropRef {
@@ -262,6 +317,7 @@ export interface LocationPropRef {
   referencePrompt: string;
   referenceFilePath?: string;
   usedInScenes: string[];
+  isPilotTest?: boolean;
 }
 
 export interface ImagePromptItem {
@@ -303,6 +359,31 @@ export interface Stage03Data {
   continuityNotes: string;
 }
 
+export interface MotionClipItem {
+  imageId: string;
+  sceneId: string;
+  beatId: string;
+  shotTitle: string;
+  durationSec: number;
+  durationReason?: string;
+  videoSection?: 'hook' | 'middle' | 'end';
+  priority: 'must' | 'recommended';
+  selectionReason: string;
+  cameraMovement: string;
+  subjectMotion: string;
+  negativeMotion: string;
+  klingPrompt: string;
+  enabled: boolean;
+}
+
+export interface AnimationPlanData {
+  generatedAt: string;
+  sourceScriptVersion: string;
+  targetPercent: number;
+  strategySummary: string;
+  clips: MotionClipItem[];
+}
+
 export interface PlacementRow {
   order: number;
   sceneId: string;
@@ -328,6 +409,35 @@ export interface SceneAudioDelivery {
   toneAndEmotion: string;
   emphasisAndPauses: string;
   pronunciationNotes: string;
+}
+
+export interface SceneMusicCue {
+  sceneId: string;
+  sceneTitle: string;
+  useMusic: 'USE' | 'MINIMAL' | 'OFF';
+  moodLabel: string;
+  trackSlot: string;
+  musicPrompt?: string;
+  speakingDb: string;
+  pauseDb: string;
+  fadeSpec: string;
+  reason: string;
+  sfxHint: string;
+}
+
+export interface MusicPlanData {
+  generatedAt: string;
+  sourceScriptVersion: string;
+  sourceEngine: 'ai' | 'auto-estimate';
+  overallAudioStrategy: string;
+  duckingPreset: {
+    speakingTargetDb: string;
+    pauseTargetDb: string;
+    sidechainThresholdDb: string;
+    ratio: string;
+    releaseMs: number;
+  };
+  cues: SceneMusicCue[];
 }
 
 export interface GraphicOverlaySpec {
@@ -417,6 +527,22 @@ export interface Stage06Data {
   aiFindings: AiAuditFinding[];
 }
 
+export interface GeneratedAssetItem {
+  taskId: string;
+  provider: 'jobs' | 'veo';
+  status: 'pending' | 'success' | 'fail';
+  url?: string;
+  error?: string;
+  model: string;
+  updatedAt: string;
+}
+
+export interface GeneratedAssetsMap {
+  images?: Record<string, GeneratedAssetItem>;
+  videos?: Record<string, GeneratedAssetItem>;
+  audio?: Record<string, GeneratedAssetItem>;
+}
+
 export interface Episode {
   id: string;
   episodeNumber: number;
@@ -433,6 +559,9 @@ export interface Episode {
   stage01?: Stage01Data;
   stage02?: Stage02Data;
   stage03?: Stage03Data;
+  animationPlan?: AnimationPlanData;
+  musicPlan?: MusicPlanData;
+  generatedAssets?: GeneratedAssetsMap;
   stage04?: Stage04Data;
   stage05?: Stage05Data;
   stage06?: Stage06Data;

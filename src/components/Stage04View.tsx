@@ -1,16 +1,35 @@
-import { ArrowRight, Download, RefreshCw } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, RefreshCw, Volume2 } from 'lucide-react';
 import { useState } from 'react';
-import type { ChannelConfig, Episode, Stage04Data } from '../types/studio';
-import { deriveSceneTtsScripts, formatDuration } from '../lib/engines';
+import type {
+  ChannelConfig,
+  Episode,
+  GeneratedAssetItem,
+  Stage04Data,
+} from '../types/studio';
+import { deriveSceneMusicPlan, deriveSceneTtsScripts, formatDuration } from '../lib/engines';
 import { downloadTextFile } from '../lib/exporter';
+import { buildTtsJsonPayload, resolveModelPresets } from '../lib/modelPayloads';
+import { pollKieStatus, runKieJobWithPolling, startKieTts } from '../lib/kieClient';
 import { CopyButton } from './CopyButton';
+
+const isSafeHttpUrl = (url?: string): boolean =>
+  Boolean(url && /^https?:\/\//i.test(url.trim()));
 
 interface Stage04ViewProps {
   episode: Episode;
   config: ChannelConfig;
   isBusy: boolean;
+  kieConfigured: boolean | null;
   onRunStage04: () => void;
+  onRunMusicPlan: () => void;
   onUpdateStage04: (next: Stage04Data) => void;
+  onUpdateAsset: (
+    episodeId: string,
+    kind: 'images' | 'videos' | 'audio',
+    itemId: string,
+    asset: GeneratedAssetItem
+  ) => void;
+  onNotify?: (msg: string) => void;
   onGoStage05: () => void;
 }
 
@@ -18,13 +37,76 @@ export function Stage04View({
   episode,
   config,
   isBusy,
+  kieConfigured,
   onRunStage04,
+  onRunMusicPlan,
   onUpdateStage04,
+  onUpdateAsset,
+  onNotify,
   onGoStage05,
 }: Stage04ViewProps) {
-  const [tab, setTab] = useState<'placement' | 'tts' | 'davinci' | 'overlays'>('placement');
+  const [tab, setTab] = useState<'placement' | 'tts' | 'music' | 'davinci' | 'overlays'>('placement');
+  const [ttsViewMode, setTtsViewMode] = useState<'elevenlabs_v4' | 'clean'>(
+    config.ttsEngine === 'elevenlabs' ? 'elevenlabs_v4' : 'clean'
+  );
+  const [inFlightAudio, setInFlightAudio] = useState<Record<string, boolean>>({});
   const data = episode.stage04;
+  const presets = resolveModelPresets(config);
+  const audioAssets = episode.generatedAssets?.audio || {};
   const ttsFiles = deriveSceneTtsScripts(episode.stage02, config);
+
+  const handleGenerateAudio = async (sceneId: string, text: string) => {
+    const epId = episode.id;
+    setInFlightAudio((prev) => ({ ...prev, [sceneId]: true }));
+    try {
+      const result = await runKieJobWithPolling(
+        () => startKieTts(presets, text),
+        (asset) => onUpdateAsset(epId, 'audio', sceneId, asset)
+      );
+      if (result.status === 'success') {
+        onNotify?.(`${sceneId} audio generated on ElevenLabs V4`);
+      } else if (result.status === 'fail') {
+        onNotify?.(`${sceneId}: ${result.error || 'Audio generation failed'}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start TTS job.';
+      onUpdateAsset(epId, 'audio', sceneId, {
+        taskId: '',
+        provider: 'jobs',
+        status: 'fail',
+        error: msg,
+        model: 'elevenlabs/text-to-speech-v4',
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setInFlightAudio((prev) => ({ ...prev, [sceneId]: false }));
+    }
+  };
+
+  const handleCheckAudioStatus = async (sceneId: string, existing: GeneratedAssetItem) => {
+    if (!existing.taskId) return;
+    const epId = episode.id;
+    setInFlightAudio((prev) => ({ ...prev, [sceneId]: true }));
+    try {
+      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      onUpdateAsset(epId, 'audio', sceneId, {
+        ...existing,
+        status: polled.status,
+        url: polled.url || existing.url,
+        error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
+    } finally {
+      setInFlightAudio((prev) => ({ ...prev, [sceneId]: false }));
+    }
+  };
+  const aiMusicPlan = episode.musicPlan;
+  const musicPlan = aiMusicPlan?.cues?.length ? aiMusicPlan.cues : deriveSceneMusicPlan(episode.stage02);
+  const musicIsStale =
+    Boolean(aiMusicPlan && episode.stage02) &&
+    aiMusicPlan?.sourceScriptVersion !== episode.stage02?.scriptVersion;
 
   if (!data) {
     return (
@@ -111,6 +193,7 @@ export function Stage04View({
           [
             ['placement', `Placement Sheet (${data.placementRows.length})`],
             ['tts', `Voiceover Scripts (${ttsFiles.length})`],
+            ['music', `Music & Auto-dB (${musicPlan.filter((m) => m.useMusic !== 'OFF').length})`],
             ['davinci', 'DaVinci Setup'],
             ['overlays', `Overlays & Rights (${data.overlays.length})`],
           ] as const
@@ -128,62 +211,231 @@ export function Stage04View({
         ))}
       </div>
 
-      {tab === 'placement' && (
-        <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-900">Consolidated Image Placement Sheet</span>
-            <span className="text-slate-500">Timings are provisional until final audio waveforms exist.</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                  <th className="py-2.5 px-3 text-right">#</th>
-                  <th className="py-2.5 px-3">Image ID</th>
-                  <th className="py-2.5 px-3">Audio file</th>
-                  <th className="py-2.5 px-3">Start anchor</th>
-                  <th className="py-2.5 px-3">End anchor</th>
-                  <th className="py-2.5 px-3 text-right">Sec</th>
-                  <th className="py-2.5 px-3">Motion / Transition</th>
-                  <th className="py-2.5 px-3">Overlay</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 align-top">
-                {data.placementRows.map((row) => (
-                  <tr key={`${row.order}-${row.imageId}`} className="hover:bg-slate-50/50">
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500">{row.order}</td>
-                    <td className="py-3 px-3 font-mono font-medium text-[#1D4ED8] whitespace-nowrap">
-                      {row.imageId}
-                    </td>
-                    <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">{row.audioFilename}</td>
-                    <td className="py-3 px-3 text-slate-800 min-w-[160px]">“{row.startAnchor}”</td>
-                    <td className="py-3 px-3 text-slate-800 min-w-[160px]">“{row.endAnchor}”</td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
-                      {row.provisionalDurationSec}s
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 min-w-[130px]">
-                      <div>{row.movement}</div>
-                      <div className="text-[11px] text-slate-400">{row.transition}</div>
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 min-w-[160px]">
-                      <div className="font-mono text-[11px] text-slate-500">{row.overlayId}</div>
-                      <div>{row.overlayContent}</div>
-                    </td>
+      {tab === 'placement' && (() => {
+        const promptMap = new Map(
+          (episode.stage03?.imagePrompts || []).map((p) => [p.imageId, p])
+        );
+        const animMap = new Map(
+          (episode.animationPlan?.clips || [])
+            .filter((c) => c.enabled)
+            .map((c) => [c.imageId, c])
+        );
+        const imageMap = episode.generatedAssets?.images || {};
+        const videoMap = episode.generatedAssets?.videos || {};
+        const audioMap = episode.generatedAssets?.audio || {};
+        const animatedPlacedCount = data.placementRows.filter((r) => animMap.has(r.imageId)).length;
+        const staticPlacedCount = Math.max(0, data.placementRows.length - animatedPlacedCount);
+
+        return (
+          <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-semibold text-slate-900">
+                  Consolidated Visual Placement Sheet (Timeline Order)
+                </span>
+                <span className="ml-2 text-slate-500 tabular-nums">
+                  · {animatedPlacedCount} Video (Stage 03b) · {staticPlacedCount} Static (Zoom 100%→108%)
+                </span>
+              </div>
+              <span className="text-slate-500">
+                Character/Location/Style refs stay off timeline — only scene images &amp; 03b clips go in DaVinci.
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                    <th className="py-2.5 px-3 text-right">#</th>
+                    <th className="py-2.5 px-3">Visual Asset (Image / 03b Video)</th>
+                    <th className="py-2.5 px-3">Type</th>
+                    <th className="py-2.5 px-3">Audio file</th>
+                    <th className="py-2.5 px-3">Start anchor</th>
+                    <th className="py-2.5 px-3">End anchor</th>
+                    <th className="py-2.5 px-3 text-right">Sec</th>
+                    <th className="py-2.5 px-3">Motion / Transition</th>
+                    <th className="py-2.5 px-3">Overlay</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 align-top">
+                  {data.placementRows.map((row) => {
+                    const prompt = promptMap.get(row.imageId);
+                    const animClip = animMap.get(row.imageId);
+                    const imgAsset = imageMap[row.imageId];
+                    const vidAsset = videoMap[row.imageId];
+                    const audAsset = audioMap[row.sceneId];
+                    const hasImg = imgAsset?.status === 'success' && isSafeHttpUrl(imgAsset.url);
+                    const hasVid = vidAsset?.status === 'success' && isSafeHttpUrl(vidAsset.url);
+                    const hasAud = audAsset?.status === 'success' && isSafeHttpUrl(audAsset.url);
+                    const snappedAnimSec = animClip
+                      ? animClip.durationSec <= 5
+                        ? 4
+                        : animClip.durationSec <= 7
+                          ? 6
+                          : 8
+                      : null;
+
+                    return (
+                      <tr key={`${row.order}-${row.imageId}`} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500">
+                          {row.order}
+                        </td>
+                        <td className="py-3 px-3 min-w-[200px]">
+                          <div className="flex items-start gap-2.5">
+                            {hasImg && (
+                              <a
+                                href={imgAsset.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="shrink-0"
+                                title={`Open ${row.imageId}`}
+                              >
+                                <img
+                                  src={imgAsset.url}
+                                  alt={prompt?.shotTitle || row.imageId}
+                                  className="w-16 aspect-video object-cover rounded border border-slate-200 bg-slate-100"
+                                />
+                              </a>
+                            )}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-mono font-semibold text-[#1D4ED8] whitespace-nowrap">
+                                {row.imageId}
+                              </div>
+                              {prompt?.shotTitle && (
+                                <div className="text-[11px] text-slate-700 leading-snug">
+                                  {prompt.shotTitle}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-x-2 text-[10px]">
+                                {hasImg && (
+                                  <a
+                                    href={imgAsset.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#0F766E] hover:underline font-medium"
+                                  >
+                                    Image ↗
+                                  </a>
+                                )}
+                                {hasVid && (
+                                  <a
+                                    href={vidAsset.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#1D4ED8] hover:underline font-medium"
+                                  >
+                                    Video ↗
+                                  </a>
+                                )}
+                                {!hasImg && !hasVid && (
+                                  <span className="text-slate-400">Not generated yet</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px]">
+                          {animClip ? (
+                            <span className="font-semibold text-[#0F766E]">
+                              VIDEO · {snappedAnimSec}s
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">STATIC</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
+                          <div>{row.audioFilename}</div>
+                          {hasAud && (
+                            <a
+                              href={audAsset.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] text-[#0F766E] hover:underline font-sans font-medium"
+                            >
+                              Audio ↗
+                            </a>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-slate-800 min-w-[160px]">“{row.startAnchor}”</td>
+                        <td className="py-3 px-3 text-slate-800 min-w-[160px]">“{row.endAnchor}”</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                          {row.provisionalDurationSec}s
+                        </td>
+                        <td className="py-3 px-3 text-slate-600 min-w-[130px]">
+                          <div>
+                            {animClip ? `Use 03b ${snappedAnimSec}s clip (mute)` : row.movement}
+                          </div>
+                          <div className="text-[11px] text-slate-400">{row.transition}</div>
+                        </td>
+                        <td className="py-3 px-3 text-slate-600 min-w-[160px]">
+                          <div className="font-mono text-[11px] text-slate-500">{row.overlayId}</div>
+                          <div>{row.overlayContent}</div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'tts' && (
         <div className="space-y-4">
-          <div className="px-4 py-3 bg-[#F0FDFA] border border-[#99F6E4] rounded-md text-xs text-[#115E59]">
-            Zero-drift guarantee: spoken text below is sliced directly from your Master Script ({episode.stage02?.scriptVersion}) in code — never paraphrased by an AI call.
+          {kieConfigured === false && (
+            <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
+              Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live ElevenLabs V4 audio generation.
+            </div>
+          )}
+          <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-slate-900">
+                {ttsViewMode === 'elevenlabs_v4'
+                  ? 'ElevenLabs V4 Ready (Auto-Tagged Emotion + Pauses)'
+                  : 'Clean Spoken Text (Zero Tags · Zero-Drift)'}
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {ttsViewMode === 'elevenlabs_v4'
+                  ? `Active preset: ${presets.tts.model} · Voice: ${presets.tts.voice} · Stability: ${presets.tts.stability} · Similarity: ${presets.tts.similarity_boost} · Effects: ${presets.tts.audio_effects_enabled ? 'On' : 'Off'} (edit in Settings).`
+                  : `Sliced word-for-word from your Master Script (${episode.stage02?.scriptVersion}) in code — zero paraphrasing drift for Sarvam AI or Human VO.`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit shrink-0">
+              <button
+                type="button"
+                onClick={() => setTtsViewMode('elevenlabs_v4')}
+                className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+                  ttsViewMode === 'elevenlabs_v4'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                V4 Auto-Tagged
+              </button>
+              <button
+                type="button"
+                onClick={() => setTtsViewMode('clean')}
+                className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+                  ttsViewMode === 'clean'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Clean Words
+              </button>
+            </div>
           </div>
+
           {ttsFiles.map((file) => {
             const delivery = data.audioDeliveries.find((d) => d.sceneId === file.sceneId);
+            const activeText = ttsViewMode === 'elevenlabs_v4' ? file.elevenLabsV4Text : file.spokenText;
+            const copyLabel = ttsViewMode === 'elevenlabs_v4' ? 'Copy V4 tagged' : 'Copy clean text';
+            const audioAsset = audioAssets[file.sceneId];
+            const isGenerating = Boolean(inFlightAudio[file.sceneId]);
+            const downloadName =
+              ttsViewMode === 'elevenlabs_v4'
+                ? `${file.sceneId}_ElevenLabsV4_Script.txt`
+                : `${file.sceneId}_TTS_Script.txt`;
             return (
               <div key={file.sceneId} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -193,16 +445,54 @@ export function Stage04View({
                     </div>
                     <div className="text-xs text-slate-500 tabular-nums">
                       {file.sceneTitle} · {file.wordCount} words · ~{formatDuration(file.estimatedSeconds)} provisional
+                      {ttsViewMode === 'elevenlabs_v4' && (
+                        <> · {file.v4TagCount} auto emotion tag{file.v4TagCount === 1 ? '' : 's'}</>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <CopyButton text={file.spokenText} label="Copy spoken text" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => void handleGenerateAudio(file.sceneId, activeText)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {isGenerating ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isGenerating
+                          ? 'Generating...'
+                          : audioAsset?.status === 'success'
+                            ? 'Regenerate Audio'
+                            : 'Generate Audio'}
+                      </span>
+                    </button>
+                    {audioAsset?.status === 'pending' && audioAsset.taskId && !isGenerating && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCheckAudioStatus(file.sceneId, audioAsset)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Check status</span>
+                      </button>
+                    )}
+                    <CopyButton text={activeText} label={copyLabel} />
+                    {ttsViewMode === 'elevenlabs_v4' && (
+                      <CopyButton
+                        text={buildTtsJsonPayload(presets, activeText)}
+                        label="Copy JSON"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() =>
                         downloadTextFile(
-                          `${file.sceneId}_TTS_Script.txt`,
-                          file.spokenText,
+                          downloadName,
+                          activeText,
                           'text/plain;charset=utf-8'
                         )
                       }
@@ -214,8 +504,55 @@ export function Stage04View({
                   </div>
                 </div>
 
+                {audioAsset && (
+                  <div>
+                    {audioAsset.status === 'pending' && (
+                      <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+                        <RefreshCw className={`w-3 h-3 text-[#1D4ED8] ${isGenerating ? 'animate-spin' : ''}`} />
+                        <span>
+                          Generating voiceover on <span className="font-mono">{audioAsset.model}</span>
+                          {audioAsset.taskId ? ` (Task ${audioAsset.taskId})` : ''}…
+                        </span>
+                        {audioAsset.error && <span className="text-[#B45309]">{audioAsset.error}</span>}
+                      </div>
+                    )}
+                    {audioAsset.status === 'fail' && (
+                      <div className="px-3 py-2 bg-[#FEF2F2] border border-[#FECACA] rounded text-[11px] text-[#991B1B]">
+                        {audioAsset.error || 'Voiceover generation failed on Kie.ai.'}
+                      </div>
+                    )}
+                    {audioAsset.status === 'success' && isSafeHttpUrl(audioAsset.url) && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center gap-3">
+                        <audio src={audioAsset.url} controls className="w-full sm:flex-1 max-w-md h-9" />
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] shrink-0">
+                          <a
+                            href={audioAsset.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open</span>
+                          </a>
+                          <a
+                            href={audioAsset.url}
+                            download={file.audioFilename}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Download</span>
+                          </a>
+                          <span className="text-slate-500">14-day link</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
-                  {file.spokenText}
+                  {activeText}
                 </div>
 
                 {delivery && (
@@ -234,6 +571,136 @@ export function Stage04View({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {tab === 'music' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-md p-5 flex flex-col md:flex-row md:items-start justify-between gap-4">
+            <div className="space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2">
+                <span className="font-semibold text-slate-900">
+                  AI Scene Music &amp; Automatic Ducking Under Voiceover (DaVinci Fairlight)
+                </span>
+                <span className="text-slate-300">·</span>
+                <span
+                  className={`font-mono text-[11px] font-medium ${
+                    aiMusicPlan ? 'text-[#0F766E]' : 'text-[#B45309]'
+                  }`}
+                >
+                  {aiMusicPlan ? 'AI-Generated' : 'Quick Estimate (Click Generate for AI)'}
+                </span>
+                {musicIsStale && (
+                  <>
+                    <span className="text-slate-300">·</span>
+                    <span className="text-[#B45309] font-semibold">
+                      Stale vs {episode.stage02?.scriptVersion}
+                    </span>
+                  </>
+                )}
+              </div>
+              {aiMusicPlan?.overallAudioStrategy ? (
+                <p className="text-slate-700 leading-relaxed max-w-3xl">
+                  {aiMusicPlan.overallAudioStrategy}
+                </p>
+              ) : null}
+              <p className="text-slate-600 leading-relaxed max-w-3xl">
+                DaVinci Fairlight (one-time setup): set <strong>A1 (Narration)</strong> Dynamics → Compressor → <strong>Send</strong>, then set <strong>A2 (Music)</strong> Dynamics → Compressor → <strong>Listen</strong> (Threshold <span className="font-mono">{aiMusicPlan?.duckingPreset?.sidechainThresholdDb || '-30 dB'}</span>, Ratio <span className="font-mono">{aiMusicPlan?.duckingPreset?.ratio || '4:1'}</span>, Release <span className="font-mono">{aiMusicPlan?.duckingPreset?.releaseMs || 400} ms</span>). Music drops automatically to the speaking dB whenever voiceover speaks and rises gently in pauses.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isBusy || !episode.stage02?.scenes?.length}
+                onClick={onRunMusicPlan}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+                <span>
+                  {isBusy
+                    ? 'Generating...'
+                    : aiMusicPlan
+                      ? 'Regenerate AI Music Plan'
+                      : 'Generate AI Music & Auto-dB'}
+                </span>
+              </button>
+              <CopyButton
+                text={musicPlan
+                  .map(
+                    (m) =>
+                      `${m.sceneId} — ${m.sceneTitle} | ${m.useMusic} | ${m.moodLabel} (${m.trackSlot}) | Speaking: ${m.speakingDb} | Pause: ${m.pauseDb} | ${m.fadeSpec} | Why: ${m.reason}${m.musicPrompt ? ` | Music Prompt: ${m.musicPrompt}` : ''}${m.sfxHint ? ` | SFX: ${m.sfxHint}` : ''}`
+                  )
+                  .join('\n')}
+                label="Copy music sheet"
+              />
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Scene</th>
+                    <th className="py-2.5 px-3">Use Music?</th>
+                    <th className="py-2.5 px-3">Mood / Track Slot &amp; Prompt</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">While Speaking</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">On Pause</th>
+                    <th className="py-2.5 px-3">Fade / Why</th>
+                    <th className="py-2.5 px-4">Optional SFX</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 align-top">
+                  {musicPlan.map((m) => (
+                    <tr key={m.sceneId} className="hover:bg-slate-50/50">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono font-medium text-[#1D4ED8]">{m.sceneId}</div>
+                        <div className="text-[11px] text-slate-500 max-w-[160px] truncate">{m.sceneTitle}</div>
+                      </td>
+                      <td className="py-3 px-3 font-mono font-semibold whitespace-nowrap">
+                        <span
+                          className={
+                            m.useMusic === 'USE'
+                              ? 'text-[#0F766E]'
+                              : m.useMusic === 'MINIMAL'
+                                ? 'text-[#B45309]'
+                                : 'text-slate-400'
+                          }
+                        >
+                          {m.useMusic}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 min-w-[200px] space-y-1">
+                        <div className="font-medium text-slate-900">{m.moodLabel}</div>
+                        <div className="text-[11px] text-slate-500">{m.trackSlot}</div>
+                        {m.musicPrompt && (
+                          <div className="pt-0.5 space-y-1">
+                            <div className="text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded p-1.5 leading-snug">
+                              {m.musicPrompt}
+                            </div>
+                            <CopyButton text={m.musicPrompt} label="Copy prompt" />
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {m.speakingDb}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {m.pauseDb}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 min-w-[200px]">
+                        <div className="text-[11px] text-slate-500">{m.fadeSpec}</div>
+                        <div>{m.reason}</div>
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-slate-600 min-w-[140px]">
+                        {m.sfxHint}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 

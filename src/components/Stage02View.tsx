@@ -207,7 +207,7 @@ export function Stage02View({
             rows={3}
             value={polishFeedback}
             onChange={(e) => setPolishFeedback(e.target.value)}
-            placeholder="Optional review notes (e.g., Keep the family trolley active through S03–S07, lead with ₹100 before audited figures, strengthen S03→S04 hook, label standalone vs consolidated clearly)..."
+            placeholder="Optional review notes (e.g., Keep the recurring everyday example active through middle scenes, lead with relatable context before numbers, strengthen scene-to-scene hooks, label scope clearly)..."
             className="w-full px-3 py-2 text-xs border border-slate-200 rounded-md bg-slate-50/50 focus:bg-white focus:border-[#1D4ED8]"
           />
         </div>

@@ -1,6 +1,7 @@
 import {
   BookOpen,
   CheckCircle2,
+  Clapperboard,
   FileSearch,
   Film,
   FolderOpen,
@@ -63,6 +64,10 @@ export function Sidebar({
         if (!activeEpisode.stage03) return '';
         if (scriptVer && activeEpisode.stage03.sourceScriptVersion !== scriptVer) return 'Stale';
         return `${activeEpisode.stage03.imagePrompts.length} imgs`;
+      case 'animation':
+        if (!activeEpisode.animationPlan) return '';
+        if (scriptVer && activeEpisode.animationPlan.sourceScriptVersion !== scriptVer) return 'Stale';
+        return `${activeEpisode.animationPlan.clips.filter((c) => c.enabled).length} clips`;
       case 'stage04':
         if (!activeEpisode.stage04) return '';
         if (scriptVer && activeEpisode.stage04.sourceScriptVersion !== scriptVer) return 'Stale';
@@ -81,6 +86,7 @@ export function Sidebar({
     { id: 'stage01', label: '01. Research & Story', icon: FileSearch },
     { id: 'stage02', label: '02. Script & Lock', icon: PenTool },
     { id: 'stage03', label: '03. Visuals & Prompts', icon: ImageIcon },
+    { id: 'animation', label: '03b. Animation (25%)', icon: Clapperboard },
     { id: 'stage04', label: '04. Audio & DaVinci', icon: Film },
     { id: 'stage05', label: '05. Publishing Pack', icon: Send },
     { id: 'stage06', label: '06. Quality Gates', icon: ShieldCheck },
