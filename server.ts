@@ -2312,6 +2312,46 @@ app.get('/api/assets/zip', async (req: Request, res: Response) => {
   }
 });
 
+const WORKSPACE_DISK_FILE = path.join(ASSETS_ROOT, 'studio_workspace.json');
+
+app.get('/api/workspace', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!fs.existsSync(WORKSPACE_DISK_FILE)) {
+      res.json({ exists: false });
+      return;
+    }
+    const raw = await fs.promises.readFile(WORKSPACE_DISK_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.episodes)) {
+      res.json({ exists: false });
+      return;
+    }
+    res.json({ exists: true, workspace: parsed });
+  } catch (err) {
+    console.warn('Warning: failed to read studio_workspace.json:', err);
+    res.json({ exists: false });
+  }
+});
+
+app.post('/api/workspace', async (req: Request, res: Response) => {
+  try {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || !Array.isArray(body.episodes) || !body.config) {
+      res.status(400).json({ error: 'Valid workspace payload with config and episodes is required.' });
+      return;
+    }
+    await fs.promises.mkdir(ASSETS_ROOT, { recursive: true });
+    const tmpFile = `${WORKSPACE_DISK_FILE}.tmp`;
+    await fs.promises.writeFile(tmpFile, JSON.stringify(body, null, 2), 'utf8');
+    await fs.promises.rename(tmpFile, WORKSPACE_DISK_FILE);
+    res.json({ ok: true, filePath: 'generated_assets/studio_workspace.json' });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 app.get('/api/assets/:episodeFolder/:subFolder/:fileName', (req: Request, res: Response) => {
   const episodeFolder = String(req.params.episodeFolder || '');
   const subFolder = String(req.params.subFolder || '');

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, FolderArchive, Menu, Plus } from 'lucide-react';
 import type {
   AnimationPlanData,
@@ -17,7 +17,7 @@ import type {
   StudioWorkspace,
 } from './types/studio';
 import { createNewEpisode, DEFAULT_WORKSPACE } from './lib/defaults';
-import { loadWorkspace, saveWorkspace } from './lib/storage';
+import { loadWorkspace, normalizeWorkspace, saveWorkspace } from './lib/storage';
 import { runDeterministicAudit } from './lib/engines';
 import { checkKieHealth } from './lib/kieClient';
 import { useAutoArchiveAssets } from './lib/useAutoArchiveAssets';
@@ -75,6 +75,10 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const serverSyncReadyRef = useRef(false);
+
   const notify = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -88,6 +92,17 @@ export default function App() {
     if (!result.ok && result.error) {
       setErrorBanner(`Local storage warning: ${result.error}`);
     }
+    if (!serverSyncReadyRef.current) return;
+    const timer = window.setTimeout(() => {
+      void fetch('/api/workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspaceRef.current),
+      }).catch(() => {
+        // Ignore transient disk-sync errors; localStorage already saved
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [workspace]);
 
   const refreshKieHealth = async () => {
@@ -108,6 +123,45 @@ export default function App() {
   useEffect(() => {
     void refreshGeminiHealth();
     void refreshKieHealth();
+
+    const maxUpdatedMs = (ws: StudioWorkspace): number =>
+      ws.episodes.reduce((max, ep) => {
+        const ts = Date.parse(ep.updatedAt || ep.createdAt || '');
+        return Number.isFinite(ts) && ts > max ? ts : max;
+      }, 0);
+
+    (async () => {
+      try {
+        const res = await fetch('/api/workspace', { cache: 'no-store' });
+        const payload = (await res.json()) as { exists?: boolean; workspace?: unknown };
+        const localWs = workspaceRef.current;
+        if (payload?.exists && payload.workspace) {
+          const diskWs = normalizeWorkspace(payload.workspace);
+          const shouldLoadDisk =
+            (localWs.episodes.length === 0 && diskWs.episodes.length > 0) ||
+            (diskWs.episodes.length > 0 && maxUpdatedMs(diskWs) > maxUpdatedMs(localWs));
+          if (shouldLoadDisk) {
+            setWorkspace(diskWs);
+          } else if (localWs.episodes.length > 0) {
+            await fetch('/api/workspace', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(localWs),
+            });
+          }
+        } else if (localWs.episodes.length > 0 || localWs.config.channelName) {
+          await fetch('/api/workspace', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(localWs),
+          });
+        }
+      } catch {
+        // Offline / fallback to browser localStorage seamlessly
+      } finally {
+        serverSyncReadyRef.current = true;
+      }
+    })();
   }, []);
 
   const activeEpisode =
