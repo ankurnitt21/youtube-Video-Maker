@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for a generic Hindi/Hinglish YouTube Documentary Production Studio web app paired with an upgraded, conflict-free Playbook v2.0 exporter, featuring configurable channel settings, browser-local persistence, staged Gemini-powered generation, programmatic ID/anchor/narration quality gates, and exact DaVinci/TTS/Midjourney handoffs.",
-  "updatedAt":  "2026-12-31T16:39:10.118356600Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
