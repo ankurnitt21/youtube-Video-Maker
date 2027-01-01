@@ -3,31 +3,35 @@ import { DEFAULT_CONFIG, DEFAULT_MODEL_PRESETS, DEFAULT_WORKSPACE } from './defa
 
 const STORAGE_KEY = 'hinglish_doc_studio_workspace_v2';
 
+export function normalizeWorkspace(raw: unknown): StudioWorkspace {
+  if (!raw || typeof raw !== 'object') return DEFAULT_WORKSPACE;
+  const parsed = raw as Partial<StudioWorkspace>;
+  const savedPresets = parsed.config?.modelPresets;
+  const mergedPresets = {
+    tts: { ...DEFAULT_MODEL_PRESETS.tts, ...(savedPresets?.tts || {}) },
+    image: { ...DEFAULT_MODEL_PRESETS.image, ...(savedPresets?.image || {}) },
+    video: {
+      activeModel: savedPresets?.video?.activeModel || DEFAULT_MODEL_PRESETS.video.activeModel,
+      veo: { ...DEFAULT_MODEL_PRESETS.video.veo, ...(savedPresets?.video?.veo || {}) },
+      grokImagine: { ...DEFAULT_MODEL_PRESETS.video.grokImagine, ...(savedPresets?.video?.grokImagine || {}) },
+      grokPreview15: { ...DEFAULT_MODEL_PRESETS.video.grokPreview15, ...(savedPresets?.video?.grokPreview15 || {}) },
+      museVideo: { ...DEFAULT_MODEL_PRESETS.video.museVideo, ...(savedPresets?.video?.museVideo || {}) },
+    },
+  };
+  return {
+    schemaVersion: 2,
+    config: { ...DEFAULT_CONFIG, ...(parsed.config || {}), modelPresets: mergedPresets },
+    episodes: Array.isArray(parsed.episodes) ? parsed.episodes : [],
+    activeEpisodeId:
+      typeof parsed.activeEpisodeId === 'string' ? parsed.activeEpisodeId : null,
+  };
+}
+
 export function loadWorkspace(): StudioWorkspace {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_WORKSPACE;
-    const parsed = JSON.parse(raw) as Partial<StudioWorkspace>;
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_WORKSPACE;
-    const savedPresets = parsed.config?.modelPresets;
-    const mergedPresets = {
-      tts: { ...DEFAULT_MODEL_PRESETS.tts, ...(savedPresets?.tts || {}) },
-      image: { ...DEFAULT_MODEL_PRESETS.image, ...(savedPresets?.image || {}) },
-      video: {
-        activeModel: savedPresets?.video?.activeModel || DEFAULT_MODEL_PRESETS.video.activeModel,
-        veo: { ...DEFAULT_MODEL_PRESETS.video.veo, ...(savedPresets?.video?.veo || {}) },
-        grokImagine: { ...DEFAULT_MODEL_PRESETS.video.grokImagine, ...(savedPresets?.video?.grokImagine || {}) },
-        grokPreview15: { ...DEFAULT_MODEL_PRESETS.video.grokPreview15, ...(savedPresets?.video?.grokPreview15 || {}) },
-        museVideo: { ...DEFAULT_MODEL_PRESETS.video.museVideo, ...(savedPresets?.video?.museVideo || {}) },
-      },
-    };
-    return {
-      schemaVersion: 2,
-      config: { ...DEFAULT_CONFIG, ...(parsed.config || {}), modelPresets: mergedPresets },
-      episodes: Array.isArray(parsed.episodes) ? parsed.episodes : [],
-      activeEpisodeId:
-        typeof parsed.activeEpisodeId === 'string' ? parsed.activeEpisodeId : null,
-    };
+    return normalizeWorkspace(JSON.parse(raw));
   } catch {
     return DEFAULT_WORKSPACE;
   }
