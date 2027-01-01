@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "kie-chat-agents": {
+      "computedHash": "3e91f68a96341d733e4578d25b0607570a68b31e3c17be32029f6777c3910a03",
+      "source": "kie.ai",
+      "sourceType": "well-known",
+      "sourceUrl": "https://kie.ai",
+      "wellKnownDigest": "sha256:260f8bdbde711a0e901480c30c771d0f457e8921b9e3fb86369f656cac77a737"
+    },
+    "kie-models": {
+      "computedHash": "319f63fd6cb76a5c13d58dc521b3679cd7818f7f3fd92adb37772321aa596fb1",
+      "source": "kie.ai",
+      "sourceType": "well-known",
+      "sourceUrl": "https://kie.ai",
+      "wellKnownDigest": "sha256:58c080444e898c54ec0c0830b8f2a674d519020fcc211ae70a500f953d87b3a3"
+    }
+  },
+  "version": 2
+}

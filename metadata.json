@@ -1,0 +1,6 @@
+{
+  "name": "Hinglish Documentary Studio",
+  "description": "Generic Hindi/Hinglish 2D YouTube documentary production studio with configurable channel rules, staged research-to-publishing workflow, programmatic quality gates, and Playbook v2.0 export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
