@@ -130,7 +130,93 @@ export default function App() {
         return Number.isFinite(ts) && ts > max ? ts : max;
       }, 0);
 
+    const verifyAndPruneExpiredUrls = async (ws: StudioWorkspace) => {
+      const checks: Array<{
+        episodeId: string;
+        episodeFolder: string;
+        kind: 'images' | 'videos' | 'audio';
+        itemId: string;
+        fileName?: string;
+        url: string;
+      }> = [];
+      for (const ep of ws.episodes) {
+        const epFolder = getEpisodeFolder(ep.episodeNumber);
+        const assets = ep.generatedAssets;
+        if (!assets) continue;
+        for (const kind of ['images', 'videos', 'audio'] as const) {
+          const bucket = assets[kind];
+          if (!bucket) continue;
+          for (const [itemId, asset] of Object.entries(bucket)) {
+            if (asset?.url && /^https?:\/\//i.test(asset.url.trim())) {
+              checks.push({
+                episodeId: ep.id,
+                episodeFolder: epFolder,
+                kind,
+                itemId,
+                fileName: asset.fileName,
+                url: asset.url.trim(),
+              });
+            }
+          }
+        }
+      }
+      if (checks.length === 0) return;
+      try {
+        const res = await fetch('/api/assets/verify-urls', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checks }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          expired?: Array<{
+            episodeId?: string;
+            kind: 'images' | 'videos' | 'audio';
+            itemId: string;
+          }>;
+        };
+        const expiredList = data.expired || [];
+        if (expiredList.length === 0) return;
+
+        const expiredMap = new Map<string, Set<string>>();
+        for (const item of expiredList) {
+          const key = `${item.episodeId || ''}:${item.kind}`;
+          const set = expiredMap.get(key) || new Set<string>();
+          set.add(item.itemId);
+          expiredMap.set(key, set);
+        }
+
+        setWorkspace((prev) => ({
+          ...prev,
+          episodes: prev.episodes.map((ep) => {
+            if (!ep.generatedAssets) return ep;
+            let epChanged = false;
+            const nextGen = { ...ep.generatedAssets };
+            for (const kind of ['images', 'videos', 'audio'] as const) {
+              const expSet = expiredMap.get(`${ep.id}:${kind}`);
+              const bucket = nextGen[kind];
+              if (!expSet || !bucket) continue;
+              const nextBucket = { ...bucket };
+              for (const itemId of expSet) {
+                const cur = nextBucket[itemId];
+                if (cur && cur.url) {
+                  nextBucket[itemId] = { ...cur, url: undefined };
+                  epChanged = true;
+                }
+              }
+              if (epChanged) nextGen[kind] = nextBucket;
+            }
+            return epChanged ? { ...ep, generatedAssets: nextGen } : ep;
+          }),
+        }));
+        notify(`Removed ${expiredList.length} expired remote URL(s); saved local files kept.`);
+      } catch {
+        // Ignore network errors during background URL verification
+      }
+    };
+
     (async () => {
+      let activeWs = workspaceRef.current;
       try {
         const res = await fetch('/api/workspace', { cache: 'no-store' });
         const payload = (await res.json()) as { exists?: boolean; workspace?: unknown };
@@ -142,6 +228,7 @@ export default function App() {
             (diskWs.episodes.length > 0 && maxUpdatedMs(diskWs) > maxUpdatedMs(localWs));
           if (shouldLoadDisk) {
             setWorkspace(diskWs);
+            activeWs = diskWs;
           } else if (localWs.episodes.length > 0) {
             await fetch('/api/workspace', {
               method: 'POST',
@@ -160,6 +247,7 @@ export default function App() {
         // Offline / fallback to browser localStorage seamlessly
       } finally {
         serverSyncReadyRef.current = true;
+        void verifyAndPruneExpiredUrls(activeWs);
       }
     })();
   }, []);
