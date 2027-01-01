@@ -20,6 +20,7 @@ import { createNewEpisode, DEFAULT_WORKSPACE } from './lib/defaults';
 import { loadWorkspace, saveWorkspace } from './lib/storage';
 import { runDeterministicAudit } from './lib/engines';
 import { checkKieHealth } from './lib/kieClient';
+import { useAutoArchiveAssets } from './lib/useAutoArchiveAssets';
 import { buildEpisodeMarkdownPackage, downloadTextFile, slugify } from './lib/exporter';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
@@ -93,11 +94,18 @@ export default function App() {
     setKieConfigured(ok);
   };
 
+  const refreshGeminiHealth = async () => {
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      const d = await r.json();
+      setHasGeminiKey(Boolean(d?.hasGeminiKey));
+    } catch {
+      setHasGeminiKey(null);
+    }
+  };
+
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((d) => setHasGeminiKey(Boolean(d?.hasGeminiKey)))
-      .catch(() => setHasGeminiKey(null));
+    void refreshGeminiHealth();
     void refreshKieHealth();
   }, []);
 
@@ -147,6 +155,8 @@ export default function App() {
       }),
     }));
   };
+
+  useAutoArchiveAssets(activeEpisode ?? undefined, workspace.config, updateGeneratedAsset);
 
   const handleCreateEpisode = (input: {
     episodeNumber: number;
@@ -670,8 +680,12 @@ export default function App() {
           {activeView === 'settings' && (
             <SettingsView
               config={workspace.config}
+              hasGeminiKey={hasGeminiKey}
               kieConfigured={kieConfigured}
-              onRefreshKieHealth={() => void refreshKieHealth()}
+              onRefreshKieHealth={() => {
+                void refreshGeminiHealth();
+                void refreshKieHealth();
+              }}
               onChangeConfig={updateConfig}
               onNotify={notify}
             />

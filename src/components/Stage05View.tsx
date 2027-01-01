@@ -1,5 +1,13 @@
-import { ArrowRight, Download, ExternalLink, Image as ImageIcon, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ArrowRight,
+  Download,
+  HardDrive,
+  Image as ImageIcon,
+  Maximize2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { useRef, useState } from 'react';
 import type {
   ChannelConfig,
   Episode,
@@ -8,11 +16,26 @@ import type {
   ThumbnailConcept,
 } from '../types/studio';
 import { buildImageJsonPayload, resolveModelPresets } from '../lib/modelPayloads';
-import { pollKieStatus, runKieJobWithPolling, startKieImage } from '../lib/kieClient';
+import {
+  archiveKieAsset,
+  pollKieStatus,
+  runKieJobWithPolling,
+  startKieImage,
+} from '../lib/kieClient';
+import {
+  buildThumbnailFilename,
+  getEpisodeFolder,
+  sanitizeExt,
+  type AssetSaveMeta,
+} from '../lib/assetNaming';
 import { CopyButton } from './CopyButton';
+import { MediaPreviewModal, type PreviewMediaItem } from './MediaPreviewModal';
 
 const isSafeHttpUrl = (url?: string): boolean =>
   Boolean(url && /^https?:\/\//i.test(url.trim()));
+
+const isSafeMediaSrc = (src?: string): boolean =>
+  Boolean(src && (/^https?:\/\//i.test(src.trim()) || src.trim().startsWith('/api/assets/')));
 
 const STYLE_REF_ID = 'STYLE_REF';
 
@@ -45,9 +68,14 @@ export function Stage05View({
   onGoStage06,
 }: Stage05ViewProps) {
   const [inFlight, setInFlight] = useState<Record<string, boolean>>({});
+  const [activeBatch, setActiveBatch] = useState<{ current: number; total: number } | null>(null);
+  const cancelBatchRef = useRef(false);
+  const [previewItem, setPreviewItem] = useState<PreviewMediaItem | null>(null);
   const data = episode.stage05;
   const presets = resolveModelPresets(config);
   const imageAssets = episode.generatedAssets?.images || {};
+  const episodeFolder = getEpisodeFolder(episode.episodeNumber);
+  const imageExt = sanitizeExt(presets.image.output_format, 'png');
   const styleRefAsset = imageAssets[STYLE_REF_ID];
   const styleRefUrl =
     styleRefAsset?.status === 'success' && isSafeHttpUrl(styleRefAsset.url) && styleRefAsset.url
@@ -55,50 +83,124 @@ export function Stage05View({
       : null;
   const attachedStyleUrls = styleRefUrl ? [styleRefUrl] : [];
 
-  const handleGenerateThumbnail = async (th: ThumbnailConcept) => {
+  const getThumbSaveMeta = (th: ThumbnailConcept): AssetSaveMeta => ({
+    episodeFolder,
+    subFolder: '05_Thumbnails',
+    fileName: buildThumbnailFilename(th.id, th.conceptName, imageExt),
+  });
+
+  const handleGenerateThumbnail = async (th: ThumbnailConcept): Promise<boolean> => {
     const epId = episode.id;
     const assetKey = `THUMB_${th.id}`;
+    const saveMeta = getThumbSaveMeta(th);
     setInFlight((prev) => ({ ...prev, [assetKey]: true }));
     try {
       const result = await runKieJobWithPolling(
         () => startKieImage(presets, th.imagePrompt, attachedStyleUrls),
-        (asset) => onUpdateAsset(epId, 'images', assetKey, asset)
+        (asset) => onUpdateAsset(epId, 'images', assetKey, asset),
+        { saveMeta }
       );
       if (result.status === 'success') {
-        onNotify?.(`${th.id} thumbnail generated on Muse 2.0`);
+        onNotify?.(
+          result.localPath
+            ? `${saveMeta.fileName} saved to backend`
+            : `${th.id} thumbnail generated on Muse 2.0`
+        );
+        return true;
       } else if (result.status === 'fail') {
         onNotify?.(`${th.id}: ${result.error || 'Thumbnail generation failed'}`);
+        return false;
       }
+      return false;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start thumbnail job.';
       onUpdateAsset(epId, 'images', assetKey, {
         taskId: '',
         provider: 'jobs',
         status: 'fail',
+        fileName: saveMeta.fileName,
         error: msg,
         model: 'muse/image-2-0',
         updatedAt: new Date().toISOString(),
       });
+      return false;
     } finally {
       setInFlight((prev) => ({ ...prev, [assetKey]: false }));
     }
   };
 
-  const handleCheckThumbnailStatus = async (assetKey: string, existing: GeneratedAssetItem) => {
+  const runThumbBatch = async (thumbs: ThumbnailConcept[]) => {
+    if (activeBatch || thumbs.length === 0) return;
+    cancelBatchRef.current = false;
+    let succeeded = 0;
+    let completed = 0;
+    try {
+      for (let i = 0; i < thumbs.length; i++) {
+        if (cancelBatchRef.current) {
+          onNotify?.(`Thumbnail batch stopped (${succeeded}/${completed} succeeded).`);
+          return;
+        }
+        setActiveBatch({ current: i + 1, total: thumbs.length });
+        const ok = await handleGenerateThumbnail(thumbs[i]);
+        completed += 1;
+        if (ok) succeeded += 1;
+      }
+      onNotify?.(`Thumbnail batch complete: ${succeeded}/${thumbs.length} generated.`);
+    } finally {
+      cancelBatchRef.current = false;
+      setActiveBatch(null);
+    }
+  };
+
+  const stopThumbBatch = () => {
+    cancelBatchRef.current = true;
+    onNotify?.('Stopping thumbnail batch after current image completes...');
+  };
+
+  const handleCheckThumbnailStatus = async (
+    assetKey: string,
+    existing: GeneratedAssetItem,
+    saveMeta: AssetSaveMeta
+  ) => {
     if (!existing.taskId) return;
     const epId = episode.id;
     setInFlight((prev) => ({ ...prev, [assetKey]: true }));
     try {
-      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      const polled = await pollKieStatus(existing.taskId, existing.provider, saveMeta);
       onUpdateAsset(epId, 'images', assetKey, {
         ...existing,
         status: polled.status,
         url: polled.url || existing.url,
+        localPath: polled.localPath || existing.localPath,
+        fileName: polled.fileName || saveMeta.fileName || existing.fileName,
         error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
+    } finally {
+      setInFlight((prev) => ({ ...prev, [assetKey]: false }));
+    }
+  };
+
+  const handleSaveThumbToServer = async (
+    assetKey: string,
+    existing: GeneratedAssetItem,
+    saveMeta: AssetSaveMeta
+  ) => {
+    if (!existing.url || !isSafeHttpUrl(existing.url)) return;
+    setInFlight((prev) => ({ ...prev, [assetKey]: true }));
+    try {
+      const archived = await archiveKieAsset(existing.url, saveMeta);
+      onUpdateAsset(episode.id, 'images', assetKey, {
+        ...existing,
+        localPath: archived.localPath,
+        fileName: archived.fileName,
+        updatedAt: new Date().toISOString(),
+      });
+      onNotify?.(`Saved ${archived.fileName} to backend disk.`);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to save thumbnail on backend.');
     } finally {
       setInFlight((prev) => ({ ...prev, [assetKey]: false }));
     }
@@ -194,21 +296,56 @@ export function Stage05View({
 
       {/* Thumbnails */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">Thumbnail Concepts</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Muse 2.0 generates clean base artwork (1 credit/thumbnail). Add editor text overlay afterward.
-              {styleRefUrl && (
-                <> <span className="text-[#0F766E] font-medium">Auto-attaching {STYLE_REF_ID}.</span></>
-              )}
-            </p>
-          </div>
-          <CopyButton
-            text={data.thumbnailConcepts.map((th) => `${th.id} — ${th.conceptName}\n${th.imagePrompt}`).join('\n\n')}
-            label={`Copy all ${data.thumbnailConcepts.length} prompts`}
-          />
-        </div>
+        {(() => {
+          const missingThumbs = data.thumbnailConcepts.filter(
+            (th) => imageAssets[`THUMB_${th.id}`]?.status !== 'success'
+          );
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Thumbnail Concepts</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Muse 2.0 generates clean base artwork (1 credit/thumbnail). Saves to{' '}
+                  <span className="font-mono text-slate-700">generated_assets/{episodeFolder}/05_Thumbnails/</span>.
+                  {styleRefUrl && (
+                    <> <span className="text-[#0F766E] font-medium">Auto-attaching {STYLE_REF_ID}.</span></>
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeBatch && (
+                  <button
+                    type="button"
+                    onClick={stopThumbBatch}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#B45309] text-white hover:bg-[#92400E] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Stop Batch ({activeBatch.current}/{activeBatch.total})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(activeBatch) || missingThumbs.length === 0}
+                  onClick={() => void runThumbBatch(missingThumbs)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>
+                    {activeBatch
+                      ? `Generating ${activeBatch.current}/${activeBatch.total}...`
+                      : missingThumbs.length > 0
+                        ? `Generate All Thumbnails (${missingThumbs.length})`
+                        : 'All Thumbnails Generated'}
+                  </span>
+                </button>
+                <CopyButton
+                  text={data.thumbnailConcepts.map((th) => `${th.id} — ${th.conceptName}\n${th.imagePrompt}`).join('\n\n')}
+                  label={`Copy all ${data.thumbnailConcepts.length} prompts`}
+                />
+              </div>
+            </div>
+          );
+        })()}
 
         {kieConfigured === false && (
           <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
@@ -221,17 +358,37 @@ export function Stage05View({
             const assetKey = `THUMB_${th.id}`;
             const asset = imageAssets[assetKey];
             const isGenerating = Boolean(inFlight[assetKey]);
+            const saveMeta = getThumbSaveMeta(th);
+            const canonicalFileName = asset?.fileName || saveMeta.fileName;
+            const thumbStoragePath = `generated_assets/${saveMeta.episodeFolder}/${saveMeta.subFolder}/${canonicalFileName}`;
+            const displaySrc = asset?.localPath || asset?.url || '';
+            const hasImage = asset?.status === 'success' && isSafeMediaSrc(displaySrc);
+            const downloadHref =
+              asset?.localPath && asset.localPath.startsWith('/api/assets/')
+                ? `${asset.localPath}?download=1`
+                : asset?.url;
+
             return (
               <div key={th.id} className="bg-white border border-slate-200 rounded-md p-5 flex flex-col gap-3">
                 <div>
                   <div className="text-xs font-mono text-[#1D4ED8] font-semibold">{th.id}</div>
                   <div className="text-sm font-semibold text-slate-900">{th.conceptName}</div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-mono text-slate-600 truncate" title={canonicalFileName}>
+                      {canonicalFileName}
+                    </span>
+                    <CopyButton text={canonicalFileName} label="Copy" />
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-500 break-all bg-slate-50 border border-slate-200/80 rounded px-2 py-1">
+                    <span>{asset?.localPath ? 'Saved in:' : 'Target path:'}</span>{' '}
+                    <span className="font-mono text-slate-700">{thumbStoragePath}</span>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={isGenerating}
+                    disabled={isGenerating || Boolean(activeBatch)}
                     onClick={() => void handleGenerateThumbnail(th)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                   >
@@ -251,7 +408,7 @@ export function Stage05View({
                   {asset?.status === 'pending' && asset.taskId && !isGenerating && (
                     <button
                       type="button"
-                      onClick={() => void handleCheckThumbnailStatus(assetKey, asset)}
+                      onClick={() => void handleCheckThumbnailStatus(assetKey, asset, saveMeta)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -282,35 +439,68 @@ export function Stage05View({
                         {asset.error || 'Thumbnail generation failed on Kie.ai.'}
                       </div>
                     )}
-                    {asset.status === 'success' && isSafeHttpUrl(asset.url) && (
+                    {hasImage && (
                       <div className="space-y-2 p-2.5 bg-slate-50 border border-slate-200 rounded">
-                        <img
-                          src={asset.url}
-                          alt={th.conceptName}
-                          className="w-full aspect-video object-cover rounded border border-slate-200 bg-white"
-                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewItem({
+                              kind: 'image',
+                              src: displaySrc,
+                              remoteUrl: isSafeHttpUrl(asset.url) ? asset.url : undefined,
+                              title: `${th.id} — ${th.conceptName}`,
+                              fileName: canonicalFileName,
+                              storagePath: thumbStoragePath,
+                              subtitle: `YouTube Thumbnail · ${asset.model}`,
+                              savedOnServer: Boolean(asset.localPath),
+                            })
+                          }
+                          className="group relative w-full aspect-video rounded border border-slate-200 bg-white overflow-hidden cursor-pointer block"
+                          title="Click to enlarge"
+                        >
+                          <img
+                            src={displaySrc}
+                            alt={th.conceptName}
+                            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform"
+                          />
+                          <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-medium opacity-90 group-hover:opacity-100">
+                            <Maximize2 className="w-2.5 h-2.5" />
+                            <span>Enlarge</span>
+                          </span>
+                        </button>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span className="text-slate-500">14-day link</span>
+                          {asset.localPath ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-[#0F766E] font-medium"
+                              title={thumbStoragePath}
+                            >
+                              <HardDrive className="w-3 h-3" />
+                              <span>Saved on backend</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => void handleSaveThumbToServer(assetKey, asset, saveMeta)}
+                              className="inline-flex items-center gap-1 text-[#B45309] hover:underline font-medium cursor-pointer"
+                            >
+                              <HardDrive className="w-3 h-3" />
+                              <span>Save to backend</span>
+                            </button>
+                          )}
                           <div className="flex items-center gap-1.5">
-                            <a
-                              href={asset.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
-                            >
-                              <ExternalLink className="w-3 h-3" />
-                              <span>Open</span>
-                            </a>
-                            <a
-                              href={asset.url}
-                              download={`${th.id}.png`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Download</span>
-                            </a>
+                            {downloadHref && (
+                              <a
+                                href={downloadHref}
+                                download={canonicalFileName}
+                                target={downloadHref.startsWith('/api/') ? undefined : '_blank'}
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Download</span>
+                              </a>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -394,6 +584,8 @@ export function Stage05View({
           ))}
         </div>
       </section>
+
+      <MediaPreviewModal item={previewItem} onClose={() => setPreviewItem(null)} />
     </div>
   );
 }

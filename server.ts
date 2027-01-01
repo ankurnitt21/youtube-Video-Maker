@@ -2174,16 +2174,137 @@ app.post('/api/kie/video', async (req: Request, res: Response) => {
   }
 });
 
+const ASSETS_ROOT = path.resolve(process.cwd(), 'generated_assets');
+const ALLOWED_SUBFOLDERS = new Set([
+  '03_Visual_Bible',
+  '03_Scene_Images',
+  '03b_Animation_Clips',
+  '04_Voiceover_Audio',
+  '05_Thumbnails',
+]);
+
+function isSafePathSegment(seg: string): boolean {
+  return (
+    typeof seg === 'string' &&
+    seg.length >= 1 &&
+    seg.length <= 160 &&
+    !seg.includes('..') &&
+    /^[a-zA-Z0-9._-]+$/.test(seg)
+  );
+}
+
+function resolveSafeAssetPath(
+  episodeFolder: string,
+  subFolder: string,
+  fileName: string
+): { fullPath: string; publicPath: string } | null {
+  if (
+    !isSafePathSegment(episodeFolder) ||
+    !ALLOWED_SUBFOLDERS.has(subFolder) ||
+    !isSafePathSegment(fileName)
+  ) {
+    return null;
+  }
+  const fullPath = path.resolve(ASSETS_ROOT, episodeFolder, subFolder, fileName);
+  if (!fullPath.startsWith(ASSETS_ROOT + path.sep)) {
+    return null;
+  }
+  return {
+    fullPath,
+    publicPath: `/api/assets/${encodeURIComponent(episodeFolder)}/${encodeURIComponent(subFolder)}/${encodeURIComponent(fileName)}`,
+  };
+}
+
+async function archiveRemoteMediaToDisk(
+  remoteUrl: string,
+  episodeFolder: string,
+  subFolder: string,
+  fileName: string
+): Promise<{ localPath: string; fileName: string } | null> {
+  const safeTarget = resolveSafeAssetPath(episodeFolder, subFolder, fileName);
+  if (!safeTarget) return null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(remoteUrl);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') return null;
+  } catch {
+    return null;
+  }
+
+  const resp = await fetch(parsedUrl.toString(), { signal: AbortSignal.timeout(60000) });
+  if (!resp.ok) {
+    throw new Error(`Archive fetch failed (${resp.status})`);
+  }
+  const arrBuf = await resp.arrayBuffer();
+  await fs.promises.mkdir(path.dirname(safeTarget.fullPath), { recursive: true });
+  await fs.promises.writeFile(safeTarget.fullPath, Buffer.from(arrBuf));
+  return { localPath: safeTarget.publicPath, fileName };
+}
+
+app.get('/api/assets/:episodeFolder/:subFolder/:fileName', (req: Request, res: Response) => {
+  const episodeFolder = String(req.params.episodeFolder || '');
+  const subFolder = String(req.params.subFolder || '');
+  const fileName = String(req.params.fileName || '');
+  const resolved = resolveSafeAssetPath(episodeFolder, subFolder, fileName);
+  if (!resolved) {
+    res.status(400).json({ error: 'Invalid asset path.' });
+    return;
+  }
+  if (!fs.existsSync(resolved.fullPath)) {
+    res.status(404).json({ error: 'Saved asset not found on server.' });
+    return;
+  }
+  if (String(req.query.download || '') === '1') {
+    res.download(resolved.fullPath, fileName);
+    return;
+  }
+  res.sendFile(resolved.fullPath);
+});
+
+app.post('/api/kie/archive', async (req: Request, res: Response) => {
+  try {
+    const { url, episodeFolder, subFolder, fileName } = req.body ?? {};
+    const saved = await archiveRemoteMediaToDisk(
+      String(url || '').trim(),
+      String(episodeFolder || '').trim(),
+      String(subFolder || '').trim(),
+      String(fileName || '').trim()
+    );
+    if (!saved) {
+      res.status(400).json({ error: 'Valid remote URL and safe file path are required.' });
+      return;
+    }
+    res.json(saved);
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 app.get('/api/kie/status', async (req: Request, res: Response) => {
   const apiKey = assertKieKey(res);
   if (!apiKey) return;
   try {
     const taskId = String(req.query.taskId || '').trim();
     const provider = String(req.query.provider || 'jobs') === 'veo' ? 'veo' : 'jobs';
+    const episodeFolder = String(req.query.episodeFolder || '').trim();
+    const subFolder = String(req.query.subFolder || '').trim();
+    const fileName = String(req.query.fileName || '').trim();
     if (!taskId || !/^[a-zA-Z0-9_-]{3,160}$/.test(taskId)) {
       res.status(400).json({ error: 'Valid taskId query parameter is required.' });
       return;
     }
+
+    const maybeArchive = async (primaryUrl: string) => {
+      if (!episodeFolder || !subFolder || !fileName) return null;
+      try {
+        return await archiveRemoteMediaToDisk(primaryUrl, episodeFolder, subFolder, fileName);
+      } catch (archiveErr) {
+        console.warn('Warning: failed to archive generated asset locally:', archiveErr);
+        return null;
+      }
+    };
 
     if (provider === 'veo') {
       const { status, json } = await callKieJson(
@@ -2200,7 +2321,14 @@ app.get('/api/kie/status', async (req: Request, res: Response) => {
       const flag = Number(dataObj.successFlag);
       const urls = extractUrlsFromKieResult(dataObj);
       if (flag === 1 && urls.length > 0) {
-        res.json({ taskId, status: 'success', url: urls[0], urls });
+        const archived = await maybeArchive(urls[0]);
+        res.json({
+          taskId,
+          status: 'success',
+          url: urls[0],
+          urls,
+          ...(archived ? { localPath: archived.localPath, fileName: archived.fileName } : {}),
+        });
       } else if (flag === 2 || flag === 3) {
         res.json({
           taskId,
@@ -2228,7 +2356,14 @@ app.get('/api/kie/status', async (req: Request, res: Response) => {
     const urls = extractUrlsFromKieResult(dataObj);
 
     if ((rawState === 'success' || rawState === 'completed') && urls.length > 0) {
-      res.json({ taskId, status: 'success', url: urls[0], urls });
+      const archived = await maybeArchive(urls[0]);
+      res.json({
+        taskId,
+        status: 'success',
+        url: urls[0],
+        urls,
+        ...(archived ? { localPath: archived.localPath, fileName: archived.fileName } : {}),
+      });
     } else if (rawState === 'fail' || rawState === 'failed' || rawState === 'error') {
       res.json({
         taskId,

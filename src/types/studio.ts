@@ -532,6 +532,8 @@ export interface GeneratedAssetItem {
   provider: 'jobs' | 'veo';
   status: 'pending' | 'success' | 'fail';
   url?: string;
+  localPath?: string;
+  fileName?: string;
   error?: string;
   model: string;
   updatedAt: string;

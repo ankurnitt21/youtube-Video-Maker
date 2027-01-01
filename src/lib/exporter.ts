@@ -1,11 +1,20 @@
 import type { ChannelConfig, Episode } from '../types/studio';
 import {
+  buildAnimationClipFilename,
+  buildRefAssetFilename,
+  buildSceneImageFilename,
+  buildThumbnailFilename,
+  resolveSceneOrderMap,
+  sanitizeExt,
+} from './assetNaming';
+import {
   computeRuntimeSummary,
   deriveSceneMusicPlan,
   deriveSceneTtsScripts,
   formatDuration,
   type FullDeterministicAudit,
 } from './engines';
+import { resolveModelPresets } from './modelPayloads';
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/markdown;charset=utf-8'): void {
   const blob = new Blob([content], { type: mime });
@@ -35,6 +44,9 @@ export function buildEpisodeMarkdownPackage(
   const runtime = computeRuntimeSummary(episode.stage02, config.speakingWpm);
   const ttsFiles = deriveSceneTtsScripts(episode.stage02, config);
   const musicPlan = deriveSceneMusicPlan(episode.stage02);
+  const presets = resolveModelPresets(config);
+  const imageExt = sanitizeExt(presets.image.output_format, 'png');
+  const sceneOrderMap = resolveSceneOrderMap(episode);
   const lines: string[] = [];
 
   lines.push(`# EP${String(episode.episodeNumber).padStart(2, '0')} — ${episode.title}`);
@@ -102,19 +114,24 @@ export function buildEpisodeMarkdownPackage(
   if (episode.stage03) {
     lines.push('### Characters');
     for (const c of episode.stage03.characters) {
-      lines.push(`- **${c.id} — ${c.name} (${c.status}):** ${c.canonicalDescription}`);
+      const refFile = buildRefAssetFilename(c.id, c.name, imageExt);
+      lines.push(`- **${c.id} — ${c.name} (${c.status})** · File: \`03_Visual_Bible/${refFile}\`: ${c.canonicalDescription}`);
       lines.push(`  - Reference Prompt: \`${c.referencePrompt}\``);
     }
     lines.push('');
     lines.push('### Locations & Props');
     for (const l of episode.stage03.locationsAndProps) {
-      lines.push(`- **${l.id} — ${l.name} (${l.kind}):** ${l.canonicalDescription}`);
+      const refFile = buildRefAssetFilename(l.id, l.name, imageExt);
+      lines.push(`- **${l.id} — ${l.name} (${l.kind})** · File: \`03_Visual_Bible/${refFile}\`: ${l.canonicalDescription}`);
       lines.push(`  - Reference Prompt: \`${l.referencePrompt}\``);
     }
     lines.push('');
     lines.push('### Main Scene Image Prompts');
     for (const p of episode.stage03.imagePrompts) {
+      const order = sceneOrderMap.get(p.imageId) || 1;
+      const imgFile = buildSceneImageFilename(order, p.imageId, p.shotTitle, imageExt);
       lines.push(`#### ${p.imageId} — ${p.shotTitle} (${p.beatId})`);
+      lines.push(`- **Target File:** \`03_Scene_Images/${imgFile}\``);
       lines.push(`- **Exact Anchor:** "${p.exactNarrationAnchor}"`);
       lines.push(`- **Refs:** ${p.referenceIds.join(', ') || 'None'}`);
       lines.push(`- **Prompt:** \`${p.copyReadyPrompt}\``);
@@ -153,7 +170,10 @@ export function buildEpisodeMarkdownPackage(
     for (const c of enabledClips) {
       const dur = snap(c.durationSec);
       const secTag = c.videoSection ? ` · ${c.videoSection.toUpperCase()}` : '';
+      const order = sceneOrderMap.get(c.imageId) || 1;
+      const vidFile = buildAnimationClipFilename(order, c.imageId, c.shotTitle, dur);
       lines.push(`### ${c.sceneId || ''}${secTag} · ${c.imageId} — ${c.shotTitle} (${dur}s · ${c.priority.toUpperCase()})`);
+      lines.push(`- **Target Clip File:** \`03b_Animation_Clips/${vidFile}\``);
       if (c.durationReason) lines.push(`- **Why ${dur}s:** ${c.durationReason}`);
       lines.push(`- **Why animate:** ${c.selectionReason}`);
       lines.push(`- **Camera:** ${c.cameraMovement}`);
@@ -204,12 +224,22 @@ export function buildEpisodeMarkdownPackage(
     lines.push('');
   }
   if (episode.stage04) {
+    const promptMap = new Map((episode.stage03?.imagePrompts || []).map((p) => [p.imageId, p]));
+    const animMap = new Map(
+      (episode.animationPlan?.clips || []).filter((c) => c.enabled).map((c) => [c.imageId, c])
+    );
+    const snap = (n: number) => (n <= 5 ? 4 : n <= 7 ? 6 : 8);
     lines.push('### Image Placement Sheet');
-    lines.push('| Order | Image ID | Scene | Audio | Start Anchor | End Anchor | Sec | Movement | Transition | Overlay |');
-    lines.push('|---|---|---|---|---|---|---|---|---|---|');
+    lines.push('| Order | Image ID | Image File | Video File (03b) | Scene | Audio | Start Anchor | End Anchor | Sec | Movement | Transition | Overlay |');
+    lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of episode.stage04.placementRows) {
+      const prompt = promptMap.get(r.imageId);
+      const anim = animMap.get(r.imageId);
+      const shotTitle = prompt?.shotTitle || anim?.shotTitle || r.imageId;
+      const imgFile = buildSceneImageFilename(r.order, r.imageId, shotTitle, imageExt);
+      const vidFile = anim ? buildAnimationClipFilename(r.order, r.imageId, shotTitle, snap(anim.durationSec)) : '—';
       lines.push(
-        `| ${r.order} | ${r.imageId} | ${r.sceneId} | ${r.audioFilename} | ${r.startAnchor.replace(/\|/g, '/')} | ${r.endAnchor.replace(/\|/g, '/')} | ${r.provisionalDurationSec} | ${r.movement} | ${r.transition} | ${r.overlayId}: ${r.overlayContent.replace(/\|/g, '/')} |`
+        `| ${r.order} | ${r.imageId} | ${imgFile} | ${vidFile} | ${r.sceneId} | ${r.audioFilename} | ${r.startAnchor.replace(/\|/g, '/')} | ${r.endAnchor.replace(/\|/g, '/')} | ${r.provisionalDurationSec} | ${r.movement} | ${r.transition} | ${r.overlayId}: ${r.overlayContent.replace(/\|/g, '/')} |`
       );
     }
     lines.push('');
@@ -232,7 +262,9 @@ export function buildEpisodeMarkdownPackage(
     lines.push('');
     lines.push('### Thumbnail Concepts');
     for (const th of episode.stage05.thumbnailConcepts) {
+      const thFile = buildThumbnailFilename(th.id, th.conceptName, imageExt);
       lines.push(`#### ${th.id} — ${th.conceptName}`);
+      lines.push(`- Target File: \`05_Thumbnails/${thFile}\``);
       lines.push(`- Editor Text: **${th.editorAddedText}**`);
       lines.push(`- Prompt: \`${th.imagePrompt}\``);
       lines.push('');

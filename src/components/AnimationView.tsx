@@ -4,12 +4,14 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  ExternalLink,
   Film,
+  HardDrive,
+  Maximize2,
   RefreshCw,
   Square,
+  X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type {
   AnimationPlanData,
   ChannelConfig,
@@ -24,11 +26,28 @@ import {
   resolveModelPresets,
   VIDEO_MODEL_LABELS,
 } from '../lib/modelPayloads';
-import { pollKieStatus, runKieJobWithPolling, startKieVideo } from '../lib/kieClient';
+import {
+  archiveKieAsset,
+  pollKieStatus,
+  runKieJobWithPolling,
+  startKieVideo,
+} from '../lib/kieClient';
+import {
+  buildAnimationClipFilename,
+  getEpisodeFolder,
+  resolveSceneImageFilename,
+  resolveSceneOrderMap,
+  sanitizeExt,
+  type AssetSaveMeta,
+} from '../lib/assetNaming';
 import { CopyButton } from './CopyButton';
+import { MediaPreviewModal, type PreviewMediaItem } from './MediaPreviewModal';
 
 const isSafeHttpUrl = (url?: string): boolean =>
   Boolean(url && /^https?:\/\//i.test(url.trim()));
+
+const isSafeMediaSrc = (src?: string): boolean =>
+  Boolean(src && (/^https?:\/\//i.test(src.trim()) || src.trim().startsWith('/api/assets/')));
 
 interface AnimationViewProps {
   episode: Episode;
@@ -78,59 +97,151 @@ export function AnimationView({
   const [activeTab, setActiveTab] = useState<AnimationTab>('all');
   const [expandedImagePrompts, setExpandedImagePrompts] = useState<Record<string, boolean>>({});
   const [inFlight, setInFlight] = useState<Record<string, boolean>>({});
+  const [activeBatch, setActiveBatch] = useState<{ current: number; total: number } | null>(null);
+  const cancelBatchRef = useRef(false);
   const [imageUrlOverrides, setImageUrlOverrides] = useState<Record<string, string>>({});
+  const [showCustomUrlInput, setShowCustomUrlInput] = useState<Record<string, boolean>>({});
+  const [previewItem, setPreviewItem] = useState<PreviewMediaItem | null>(null);
 
   const imageAssets = episode.generatedAssets?.images || {};
   const videoAssets = episode.generatedAssets?.videos || {};
+  const episodeFolder = getEpisodeFolder(episode.episodeNumber);
+  const imageExt = sanitizeExt(presets.image.output_format, 'png');
+  const sceneOrderMap = useMemo(() => resolveSceneOrderMap(episode), [episode]);
+
+  const getVideoSaveMeta = (
+    clip: Pick<MotionClipItem, 'imageId' | 'shotTitle'> & { snappedDuration: 4 | 6 | 8 }
+  ): AssetSaveMeta => ({
+    episodeFolder,
+    subFolder: '03b_Animation_Clips',
+    fileName: buildAnimationClipFilename(
+      sceneOrderMap.get(clip.imageId) || 1,
+      clip.imageId,
+      clip.shotTitle,
+      clip.snappedDuration
+    ),
+  });
 
   const handleAnimateClip = async (
     clip: MotionClipItem & { snappedDuration: 4 | 6 | 8 },
     effectiveImageUrl: string
-  ) => {
+  ): Promise<boolean> => {
     const epId = episode.id;
     const validUrls = isSafeHttpUrl(effectiveImageUrl) ? [effectiveImageUrl.trim()] : [];
+    const saveMeta = getVideoSaveMeta(clip);
     setInFlight((prev) => ({ ...prev, [clip.imageId]: true }));
     try {
       const result = await runKieJobWithPolling(
         () => startKieVideo(presets, clip.klingPrompt, clip.snappedDuration, validUrls),
         (asset) => onUpdateAsset(epId, 'videos', clip.imageId, asset),
-        { maxAttempts: 120, intervalMs: 4500 }
+        { maxAttempts: 120, intervalMs: 4500, saveMeta }
       );
       if (result.status === 'success') {
-        onNotify?.(`${clip.imageId} animated via ${result.model}`);
+        onNotify?.(
+          result.localPath
+            ? `${saveMeta.fileName} saved to backend`
+            : `${clip.imageId} animated via ${result.model}`
+        );
+        return true;
       } else if (result.status === 'fail') {
         onNotify?.(`${clip.imageId}: ${result.error || 'Animation failed'}`);
+        return false;
       }
+      return false;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start video job.';
       onUpdateAsset(epId, 'videos', clip.imageId, {
         taskId: '',
         provider: presets.video.activeModel === 'veo-3.1-lite' ? 'veo' : 'jobs',
         status: 'fail',
+        fileName: saveMeta.fileName,
         error: msg,
         model: presets.video.activeModel,
         updatedAt: new Date().toISOString(),
       });
+      return false;
     } finally {
       setInFlight((prev) => ({ ...prev, [clip.imageId]: false }));
     }
   };
 
-  const handleCheckVideoStatus = async (imageId: string, existing: GeneratedAssetItem) => {
+  const runAnimateBatch = async (
+    clipsToRun: Array<MotionClipItem & { snappedDuration: 4 | 6 | 8 }>
+  ) => {
+    if (activeBatch || clipsToRun.length === 0) return;
+    cancelBatchRef.current = false;
+    let succeeded = 0;
+    let completed = 0;
+    try {
+      for (let i = 0; i < clipsToRun.length; i++) {
+        if (cancelBatchRef.current) {
+          onNotify?.(`Animation batch stopped (${succeeded}/${completed} succeeded).`);
+          return;
+        }
+        const clip = clipsToRun[i];
+        setActiveBatch({ current: i + 1, total: clipsToRun.length });
+        const defaultUrl = imageAssets[clip.imageId]?.url || '';
+        const effUrl = (imageUrlOverrides[clip.imageId] ?? defaultUrl).trim();
+        const ok = await handleAnimateClip(clip, effUrl);
+        completed += 1;
+        if (ok) succeeded += 1;
+      }
+      onNotify?.(`Animation batch complete: ${succeeded}/${clipsToRun.length} clips animated.`);
+    } finally {
+      cancelBatchRef.current = false;
+      setActiveBatch(null);
+    }
+  };
+
+  const stopAnimateBatch = () => {
+    cancelBatchRef.current = true;
+    onNotify?.('Stopping animation batch after current clip completes...');
+  };
+
+  const handleCheckVideoStatus = async (
+    imageId: string,
+    existing: GeneratedAssetItem,
+    saveMeta: AssetSaveMeta
+  ) => {
     if (!existing.taskId) return;
     const epId = episode.id;
     setInFlight((prev) => ({ ...prev, [imageId]: true }));
     try {
-      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      const polled = await pollKieStatus(existing.taskId, existing.provider, saveMeta);
       onUpdateAsset(epId, 'videos', imageId, {
         ...existing,
         status: polled.status,
         url: polled.url || existing.url,
+        localPath: polled.localPath || existing.localPath,
+        fileName: polled.fileName || saveMeta.fileName || existing.fileName,
         error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
+    } finally {
+      setInFlight((prev) => ({ ...prev, [imageId]: false }));
+    }
+  };
+
+  const handleSaveVideoToServer = async (
+    imageId: string,
+    existing: GeneratedAssetItem,
+    saveMeta: AssetSaveMeta
+  ) => {
+    if (!existing.url || !isSafeHttpUrl(existing.url)) return;
+    setInFlight((prev) => ({ ...prev, [imageId]: true }));
+    try {
+      const archived = await archiveKieAsset(existing.url, saveMeta);
+      onUpdateAsset(episode.id, 'videos', imageId, {
+        ...existing,
+        localPath: archived.localPath,
+        fileName: archived.fileName,
+        updatedAt: new Date().toISOString(),
+      });
+      onNotify?.(`Saved ${archived.fileName} to backend disk.`);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to save video on backend.');
     } finally {
       setInFlight((prev) => ({ ...prev, [imageId]: false }));
     }
@@ -565,16 +676,55 @@ export function AnimationView({
             </div>
           )}
           <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-900">
-                {activeTab === 'all'
-                  ? `Selected Animated Clips (${visibleClips.length})`
-                  : `${activeTab}-Second Clips (${visibleClips.length})`}
-              </span>
-              <span className="text-slate-500">
-                Active preset: <span className="font-mono text-slate-700">{activeVideoLabel}</span> · Edit in Settings → AI Model Controller.
-              </span>
-            </div>
+            {(() => {
+              const batchTargets = (
+                activeTab === '4' || activeTab === '6' || activeTab === '8' ? visibleClips : enabledClips
+              ).filter((c) => c.enabled && videoAssets[c.imageId]?.status !== 'success');
+              return (
+                <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-slate-900">
+                      {activeTab === 'all'
+                        ? `Selected Animated Clips (${visibleClips.length})`
+                        : `${activeTab}-Second Clips (${visibleClips.length})`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Active preset: <span className="font-mono text-slate-700">{activeVideoLabel}</span> · Saves to{' '}
+                      <span className="font-mono text-slate-700">
+                        generated_assets/{episodeFolder}/03b_Animation_Clips/
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {activeBatch && (
+                      <button
+                        type="button"
+                        onClick={stopAnimateBatch}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#B45309] text-white hover:bg-[#92400E] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Stop Batch ({activeBatch.current}/{activeBatch.total})</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={Boolean(activeBatch) || batchTargets.length === 0}
+                      onClick={() => void runAnimateBatch(batchTargets)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>
+                        {activeBatch
+                          ? `Animating ${activeBatch.current}/${activeBatch.total}...`
+                          : batchTargets.length > 0
+                            ? `Animate All (${batchTargets.length} missing)`
+                            : 'All Enabled Clips Animated'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
           {visibleClips.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
@@ -585,10 +735,24 @@ export function AnimationView({
               {visibleClips.map((clip) => {
                 const sourceImg = promptById.get(clip.imageId);
                 const showImgPrompt = Boolean(expandedImagePrompts[clip.imageId]);
-                const defaultImgUrl = imageAssets[clip.imageId]?.url || '';
+                const imgAsset = imageAssets[clip.imageId];
+                const defaultImgUrl = imgAsset?.url || '';
+                const imgDisplaySrc = imgAsset?.localPath || imgAsset?.url || '';
                 const effectiveImgUrl = (imageUrlOverrides[clip.imageId] ?? defaultImgUrl).trim();
                 const videoAsset = videoAssets[clip.imageId];
                 const isGenerating = Boolean(inFlight[clip.imageId]);
+                const canonicalImageFile = resolveSceneImageFilename(
+                  episode,
+                  clip.imageId,
+                  clip.shotTitle,
+                  imageExt
+                );
+                const videoSaveMeta = getVideoSaveMeta(clip);
+                const videoDisplaySrc = videoAsset?.localPath || videoAsset?.url || '';
+                const videoDownloadHref =
+                  videoAsset?.localPath && videoAsset.localPath.startsWith('/api/assets/')
+                    ? `${videoAsset.localPath}?download=1`
+                    : videoAsset?.url;
 
                 return (
                   <div
@@ -628,11 +792,19 @@ export function AnimationView({
                             {clip.priority.toUpperCase()}
                           </span>
                         </div>
-                        {sourceImg && sourceImg.referenceIds.length > 0 && (
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            Refs: {sourceImg.referenceIds.join(', ')}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-500 font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>Image: {canonicalImageFile}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-[#0F766E] font-semibold">
+                            Clip path: generated_assets/{videoSaveMeta.episodeFolder}/{videoSaveMeta.subFolder}/{videoAsset?.fileName || videoSaveMeta.fileName}
+                          </span>
+                          {sourceImg && sourceImg.referenceIds.length > 0 && (
+                            <>
+                              <span className="text-slate-300">·</span>
+                              <span>Refs: {sourceImg.referenceIds.join(', ')}</span>
+                            </>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -667,7 +839,7 @@ export function AnimationView({
                         </button>
                         <button
                           type="button"
-                          disabled={isGenerating}
+                          disabled={isGenerating || Boolean(activeBatch)}
                           onClick={() => void handleAnimateClip(clip, effectiveImgUrl)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
@@ -681,7 +853,7 @@ export function AnimationView({
                         {videoAsset?.status === 'pending' && videoAsset.taskId && !isGenerating && (
                           <button
                             type="button"
-                            onClick={() => void handleCheckVideoStatus(clip.imageId, videoAsset)}
+                            onClick={() => void handleCheckVideoStatus(clip.imageId, videoAsset, videoSaveMeta)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                           >
                             <RefreshCw className="w-3 h-3" />
@@ -697,34 +869,96 @@ export function AnimationView({
                             presets,
                             clip.klingPrompt,
                             clip.snappedDuration,
-                            effectiveImgUrl || `${clip.imageId}.png`
+                            effectiveImgUrl || canonicalImageFile
                           )}
                           label="Copy JSON"
                         />
                       </div>
                     </div>
 
-                    {/* Optional Start-Frame Image URL (Auto-filled from Stage 03) */}
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-[11px]">
-                      <label className="text-slate-500 font-medium whitespace-nowrap">
-                        Start frame URL:
-                      </label>
-                      <input
-                        type="url"
-                        value={imageUrlOverrides[clip.imageId] ?? defaultImgUrl}
-                        onChange={(e) =>
-                          setImageUrlOverrides((prev) => ({
-                            ...prev,
-                            [clip.imageId]: e.target.value,
-                          }))
-                        }
-                        placeholder={
-                          defaultImgUrl
-                            ? defaultImgUrl
-                            : 'Optional https:// URL (auto-fills after generating in Stage 03)'
-                        }
-                        className="flex-1 min-w-0 px-2.5 py-1 font-mono text-[11px] border border-slate-200 rounded bg-white focus:border-[#1D4ED8]"
-                      />
+                    {/* Start-Frame Image (Backend-saved from Stage 03) */}
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded flex flex-col gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {imgAsset?.status === 'success' && isSafeMediaSrc(imgDisplaySrc) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewItem({
+                                  kind: 'image',
+                                  src: imgDisplaySrc,
+                                  remoteUrl: isSafeHttpUrl(imgAsset.url) ? imgAsset.url : undefined,
+                                  title: `${clip.imageId} — ${clip.shotTitle}`,
+                                  fileName: imgAsset.fileName || canonicalImageFile,
+                                  storagePath: `generated_assets/${episodeFolder}/03_Scene_Images/${imgAsset.fileName || canonicalImageFile}`,
+                                  subtitle: 'Start frame from Stage 03',
+                                  savedOnServer: Boolean(imgAsset.localPath),
+                                })
+                              }
+                              className="shrink-0 group relative w-24 aspect-video rounded border border-slate-200 bg-slate-100 overflow-hidden cursor-pointer"
+                              title="Click to enlarge start frame"
+                            >
+                              <img
+                                src={imgDisplaySrc}
+                                alt={clip.shotTitle}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </button>
+                          ) : (
+                            <div className="shrink-0 w-24 aspect-video rounded border border-dashed border-slate-300 bg-white flex items-center justify-center text-[10px] font-mono text-slate-400">
+                              {clip.imageId}
+                            </div>
+                          )}
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-slate-700 break-all">
+                              Start frame:{' '}
+                              <span className="font-mono text-slate-900">
+                                generated_assets/{episodeFolder}/03_Scene_Images/{imgAsset?.fileName || canonicalImageFile}
+                              </span>
+                            </div>
+                            {imgAsset?.status === 'success' ? (
+                              <div className="text-[10px] text-[#0F766E] font-medium inline-flex items-center gap-1">
+                                <HardDrive className="w-3 h-3" />
+                                <span>
+                                  {imgAsset.localPath
+                                    ? 'Saved on backend & ready to animate'
+                                    : 'Stage 03 image ready to animate'}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-slate-500">
+                                Generate this image in Stage 03 first (auto-links here automatically).
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowCustomUrlInput((prev) => ({
+                              ...prev,
+                              [clip.imageId]: !prev[clip.imageId],
+                            }))
+                          }
+                          className="text-[10px] text-slate-500 hover:text-slate-800 underline cursor-pointer shrink-0"
+                        >
+                          {showCustomUrlInput[clip.imageId] ? 'Hide custom override' : 'Custom URL override'}
+                        </button>
+                      </div>
+                      {showCustomUrlInput[clip.imageId] && (
+                        <input
+                          type="url"
+                          value={imageUrlOverrides[clip.imageId] ?? ''}
+                          onChange={(e) =>
+                            setImageUrlOverrides((prev) => ({
+                              ...prev,
+                              [clip.imageId]: e.target.value,
+                            }))
+                          }
+                          placeholder="Optional external image override (https://...)"
+                          className="w-full px-2.5 py-1 font-mono text-[11px] border border-slate-200 rounded bg-white focus:border-[#1D4ED8]"
+                        />
+                      )}
                     </div>
 
                     {/* Which Stage 03 image is this? */}
@@ -824,41 +1058,78 @@ export function AnimationView({
                             {videoAsset.error || 'Video animation failed on Kie.ai.'}
                           </div>
                         )}
-                        {videoAsset.status === 'success' && isSafeHttpUrl(videoAsset.url) && (
+                        {videoAsset.status === 'success' && isSafeMediaSrc(videoDisplaySrc) && (
                           <div className="p-3 bg-slate-50 border border-slate-200 rounded flex flex-col sm:flex-row gap-3 items-start">
                             <video
-                              src={videoAsset.url}
+                              src={videoDisplaySrc}
                               controls
                               playsInline
                               className="w-full sm:w-72 aspect-video rounded border border-slate-200 bg-black"
                             />
                             <div className="space-y-2 text-[11px] min-w-0">
-                              <div className="font-medium text-slate-900">
-                                Generated via <span className="font-mono">{videoAsset.model}</span>
+                              <div className="font-mono font-semibold text-slate-900">
+                                {videoAsset.fileName || videoSaveMeta.fileName}
+                              </div>
+                              <div className="text-[10px] text-slate-500 break-all">
+                                <span>{videoAsset.localPath ? 'Saved in:' : 'Target path:'}</span>{' '}
+                                <span className="font-mono text-slate-800">
+                                  generated_assets/{videoSaveMeta.episodeFolder}/{videoSaveMeta.subFolder}/{videoAsset.fileName || videoSaveMeta.fileName}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2 text-slate-500">
+                                <span>Generated via <span className="font-mono">{videoAsset.model}</span></span>
+                                {videoAsset.localPath ? (
+                                  <span className="inline-flex items-center gap-1 text-[#0F766E] font-medium">
+                                    <HardDrive className="w-3 h-3" />
+                                    <span>Saved on backend</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isGenerating}
+                                    onClick={() => void handleSaveVideoToServer(clip.imageId, videoAsset, videoSaveMeta)}
+                                    className="inline-flex items-center gap-1 text-[#B45309] hover:underline font-medium cursor-pointer"
+                                  >
+                                    <HardDrive className="w-3 h-3" />
+                                    <span>Save to backend</span>
+                                  </button>
+                                )}
                               </div>
                               <div className="text-slate-500">
-                                Mute clip audio in DaVinci. Kie.ai retains links for 14 days — download keepers.
+                                Mute clip audio in DaVinci. Auto-linked to Placement Sheet.
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <a
-                                  href={videoAsset.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewItem({
+                                      kind: 'video',
+                                      src: videoDisplaySrc,
+                                      remoteUrl: isSafeHttpUrl(videoAsset.url) ? videoAsset.url : undefined,
+                                      title: `${clip.imageId} — ${clip.shotTitle}`,
+                                      fileName: videoAsset.fileName || videoSaveMeta.fileName,
+                                      storagePath: `generated_assets/${videoSaveMeta.episodeFolder}/${videoSaveMeta.subFolder}/${videoAsset.fileName || videoSaveMeta.fileName}`,
+                                      subtitle: `${clip.snappedDuration}s clip · ${videoAsset.model}`,
+                                      savedOnServer: Boolean(videoAsset.localPath),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
                                 >
-                                  <ExternalLink className="w-3 h-3" />
-                                  <span>Open</span>
-                                </a>
-                                <a
-                                  href={videoAsset.url}
-                                  download={`${clip.imageId}_${clip.snappedDuration}s.mp4`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>Download</span>
-                                </a>
+                                  <Maximize2 className="w-3 h-3" />
+                                  <span>Enlarge</span>
+                                </button>
+                                {videoDownloadHref && (
+                                  <a
+                                    href={videoDownloadHref}
+                                    download={videoAsset.fileName || videoSaveMeta.fileName}
+                                    target={videoDownloadHref.startsWith('/api/') ? undefined : '_blank'}
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Download</span>
+                                  </a>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -889,6 +1160,8 @@ export function AnimationView({
             .join(', ') || 'None'}
         </div>
       </div>
+
+      <MediaPreviewModal item={previewItem} onClose={() => setPreviewItem(null)} />
     </div>
   );
 }

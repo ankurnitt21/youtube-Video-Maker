@@ -1,5 +1,14 @@
-import { ArrowRight, Download, ExternalLink, RefreshCw, Volume2 } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ArrowRight,
+  Download,
+  HardDrive,
+  Maximize2,
+  Play,
+  RefreshCw,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { useRef, useState } from 'react';
 import type {
   ChannelConfig,
   Episode,
@@ -9,11 +18,27 @@ import type {
 import { deriveSceneMusicPlan, deriveSceneTtsScripts, formatDuration } from '../lib/engines';
 import { downloadTextFile } from '../lib/exporter';
 import { buildTtsJsonPayload, resolveModelPresets } from '../lib/modelPayloads';
-import { pollKieStatus, runKieJobWithPolling, startKieTts } from '../lib/kieClient';
+import {
+  archiveKieAsset,
+  pollKieStatus,
+  runKieJobWithPolling,
+  startKieTts,
+} from '../lib/kieClient';
+import {
+  buildAnimationClipFilename,
+  buildSceneImageFilename,
+  getEpisodeFolder,
+  sanitizeExt,
+  type AssetSaveMeta,
+} from '../lib/assetNaming';
 import { CopyButton } from './CopyButton';
+import { MediaPreviewModal, type PreviewMediaItem } from './MediaPreviewModal';
 
 const isSafeHttpUrl = (url?: string): boolean =>
   Boolean(url && /^https?:\/\//i.test(url.trim()));
+
+const isSafeMediaSrc = (src?: string): boolean =>
+  Boolean(src && (/^https?:\/\//i.test(src.trim()) || src.trim().startsWith('/api/assets/')));
 
 interface Stage04ViewProps {
   episode: Episode;
@@ -50,49 +75,113 @@ export function Stage04View({
     config.ttsEngine === 'elevenlabs' ? 'elevenlabs_v4' : 'clean'
   );
   const [inFlightAudio, setInFlightAudio] = useState<Record<string, boolean>>({});
+  const [activeAudioBatch, setActiveAudioBatch] = useState<{ current: number; total: number } | null>(null);
+  const cancelAudioBatchRef = useRef(false);
+  const [previewItem, setPreviewItem] = useState<PreviewMediaItem | null>(null);
   const data = episode.stage04;
   const presets = resolveModelPresets(config);
   const audioAssets = episode.generatedAssets?.audio || {};
   const ttsFiles = deriveSceneTtsScripts(episode.stage02, config);
+  const episodeFolder = getEpisodeFolder(episode.episodeNumber);
+  const imageExt = sanitizeExt(presets.image.output_format, 'png');
 
-  const handleGenerateAudio = async (sceneId: string, text: string) => {
+  const getAudioSaveMeta = (audioFilename: string): AssetSaveMeta => ({
+    episodeFolder,
+    subFolder: '04_Voiceover_Audio',
+    fileName: audioFilename,
+  });
+
+  const handleGenerateAudio = async (
+    sceneId: string,
+    text: string,
+    audioFilename: string
+  ): Promise<boolean> => {
     const epId = episode.id;
+    const saveMeta = getAudioSaveMeta(audioFilename);
     setInFlightAudio((prev) => ({ ...prev, [sceneId]: true }));
     try {
       const result = await runKieJobWithPolling(
         () => startKieTts(presets, text),
-        (asset) => onUpdateAsset(epId, 'audio', sceneId, asset)
+        (asset) => onUpdateAsset(epId, 'audio', sceneId, asset),
+        { saveMeta }
       );
       if (result.status === 'success') {
-        onNotify?.(`${sceneId} audio generated on ElevenLabs V4`);
+        onNotify?.(
+          result.localPath
+            ? `${audioFilename} saved to backend`
+            : `${sceneId} audio generated on ElevenLabs V4`
+        );
+        return true;
       } else if (result.status === 'fail') {
         onNotify?.(`${sceneId}: ${result.error || 'Audio generation failed'}`);
+        return false;
       }
+      return false;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start TTS job.';
       onUpdateAsset(epId, 'audio', sceneId, {
         taskId: '',
         provider: 'jobs',
         status: 'fail',
+        fileName: audioFilename,
         error: msg,
         model: 'elevenlabs/text-to-speech-v4',
         updatedAt: new Date().toISOString(),
       });
+      return false;
     } finally {
       setInFlightAudio((prev) => ({ ...prev, [sceneId]: false }));
     }
   };
 
-  const handleCheckAudioStatus = async (sceneId: string, existing: GeneratedAssetItem) => {
+  const runAudioBatch = async (
+    items: Array<{ sceneId: string; text: string; audioFilename: string }>
+  ) => {
+    if (activeAudioBatch || items.length === 0) return;
+    cancelAudioBatchRef.current = false;
+    let succeeded = 0;
+    let completed = 0;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        if (cancelAudioBatchRef.current) {
+          onNotify?.(`Voiceover batch stopped (${succeeded}/${completed} succeeded).`);
+          return;
+        }
+        const item = items[i];
+        setActiveAudioBatch({ current: i + 1, total: items.length });
+        const ok = await handleGenerateAudio(item.sceneId, item.text, item.audioFilename);
+        completed += 1;
+        if (ok) succeeded += 1;
+      }
+      onNotify?.(`Voiceover batch complete: ${succeeded}/${items.length} generated.`);
+    } finally {
+      cancelAudioBatchRef.current = false;
+      setActiveAudioBatch(null);
+    }
+  };
+
+  const stopAudioBatch = () => {
+    cancelAudioBatchRef.current = true;
+    onNotify?.('Stopping voiceover batch after current scene completes...');
+  };
+
+  const handleCheckAudioStatus = async (
+    sceneId: string,
+    existing: GeneratedAssetItem,
+    audioFilename: string
+  ) => {
     if (!existing.taskId) return;
     const epId = episode.id;
+    const saveMeta = getAudioSaveMeta(audioFilename);
     setInFlightAudio((prev) => ({ ...prev, [sceneId]: true }));
     try {
-      const polled = await pollKieStatus(existing.taskId, existing.provider);
+      const polled = await pollKieStatus(existing.taskId, existing.provider, saveMeta);
       onUpdateAsset(epId, 'audio', sceneId, {
         ...existing,
         status: polled.status,
         url: polled.url || existing.url,
+        localPath: polled.localPath || existing.localPath,
+        fileName: polled.fileName || audioFilename || existing.fileName,
         error: polled.status === 'fail' ? polled.error || 'Task failed on Kie.ai.' : undefined,
         updatedAt: new Date().toISOString(),
       });
@@ -100,6 +189,27 @@ export function Stage04View({
       onNotify?.(err instanceof Error ? err.message : 'Could not check status.');
     } finally {
       setInFlightAudio((prev) => ({ ...prev, [sceneId]: false }));
+    }
+  };
+
+  const handleSaveAssetToServer = async (
+    kind: 'images' | 'videos' | 'audio',
+    itemId: string,
+    existing: GeneratedAssetItem,
+    saveMeta: AssetSaveMeta
+  ) => {
+    if (!existing.url || !isSafeHttpUrl(existing.url)) return;
+    try {
+      const archived = await archiveKieAsset(existing.url, saveMeta);
+      onUpdateAsset(episode.id, kind, itemId, {
+        ...existing,
+        localPath: archived.localPath,
+        fileName: archived.fileName,
+        updatedAt: new Date().toISOString(),
+      });
+      onNotify?.(`Saved ${archived.fileName} to backend disk.`);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to save asset on backend.');
     }
   };
   const aiMusicPlan = episode.musicPlan;
@@ -236,6 +346,12 @@ export function Stage04View({
                 <span className="ml-2 text-slate-500 tabular-nums">
                   · {animatedPlacedCount} Video (Stage 03b) · {staticPlacedCount} Static (Zoom 100%→108%)
                 </span>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Media folder root:{' '}
+                  <span className="font-mono text-slate-700">
+                    generated_assets/{episodeFolder}/ → 03_Scene_Images/ · 03b_Animation_Clips/ · 04_Voiceover_Audio/
+                  </span>
+                </div>
               </div>
               <span className="text-slate-500">
                 Character/Location/Style refs stay off timeline — only scene images &amp; 03b clips go in DaVinci.
@@ -246,7 +362,7 @@ export function Stage04View({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                     <th className="py-2.5 px-3 text-right">#</th>
-                    <th className="py-2.5 px-3">Visual Asset (Image / 03b Video)</th>
+                    <th className="py-2.5 px-3">Visual Asset &amp; Canonical Filename</th>
                     <th className="py-2.5 px-3">Type</th>
                     <th className="py-2.5 px-3">Audio file</th>
                     <th className="py-2.5 px-3">Start anchor</th>
@@ -263,9 +379,12 @@ export function Stage04View({
                     const imgAsset = imageMap[row.imageId];
                     const vidAsset = videoMap[row.imageId];
                     const audAsset = audioMap[row.sceneId];
-                    const hasImg = imgAsset?.status === 'success' && isSafeHttpUrl(imgAsset.url);
-                    const hasVid = vidAsset?.status === 'success' && isSafeHttpUrl(vidAsset.url);
-                    const hasAud = audAsset?.status === 'success' && isSafeHttpUrl(audAsset.url);
+                    const imgDisplaySrc = imgAsset?.localPath || imgAsset?.url || '';
+                    const vidDisplaySrc = vidAsset?.localPath || vidAsset?.url || '';
+                    const audDisplaySrc = audAsset?.localPath || audAsset?.url || '';
+                    const hasImg = imgAsset?.status === 'success' && isSafeMediaSrc(imgDisplaySrc);
+                    const hasVid = vidAsset?.status === 'success' && isSafeMediaSrc(vidDisplaySrc);
+                    const hasAud = audAsset?.status === 'success' && isSafeMediaSrc(audDisplaySrc);
                     const snappedAnimSec = animClip
                       ? animClip.durationSec <= 5
                         ? 4
@@ -273,61 +392,182 @@ export function Stage04View({
                           ? 6
                           : 8
                       : null;
+                    const shotTitle = prompt?.shotTitle || animClip?.shotTitle || row.imageId;
+                    const canonicalImageFile =
+                      imgAsset?.fileName ||
+                      buildSceneImageFilename(row.order, row.imageId, shotTitle, imageExt);
+                    const canonicalVideoFile = animClip && snappedAnimSec
+                      ? vidAsset?.fileName ||
+                        buildAnimationClipFilename(row.order, row.imageId, shotTitle, snappedAnimSec)
+                      : null;
+                    const imgDownloadHref =
+                      imgAsset?.localPath && imgAsset.localPath.startsWith('/api/assets/')
+                        ? `${imgAsset.localPath}?download=1`
+                        : imgAsset?.url;
+                    const vidDownloadHref =
+                      vidAsset?.localPath && vidAsset.localPath.startsWith('/api/assets/')
+                        ? `${vidAsset.localPath}?download=1`
+                        : vidAsset?.url;
+                    const audDownloadHref =
+                      audAsset?.localPath && audAsset.localPath.startsWith('/api/assets/')
+                        ? `${audAsset.localPath}?download=1`
+                        : audAsset?.url;
 
                     return (
                       <tr key={`${row.order}-${row.imageId}`} className="hover:bg-slate-50/50">
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500">
                           {row.order}
                         </td>
-                        <td className="py-3 px-3 min-w-[200px]">
+                        <td className="py-3 px-3 min-w-[270px]">
                           <div className="flex items-start gap-2.5">
-                            {hasImg && (
-                              <a
-                                href={imgAsset.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="shrink-0"
-                                title={`Open ${row.imageId}`}
+                            {hasImg ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewItem({
+                                    kind: 'image',
+                                    src: imgDisplaySrc,
+                                    remoteUrl: isSafeHttpUrl(imgAsset.url) ? imgAsset.url : undefined,
+                                    title: `#${row.order} · ${row.imageId} — ${shotTitle}`,
+                                    fileName: canonicalImageFile,
+                                    storagePath: `generated_assets/${episodeFolder}/03_Scene_Images/${canonicalImageFile}`,
+                                    subtitle: `${row.sceneId} · ${row.provisionalDurationSec}s`,
+                                    savedOnServer: Boolean(imgAsset.localPath),
+                                  })
+                                }
+                                className="shrink-0 group relative w-20 aspect-video rounded border border-slate-200 bg-slate-100 overflow-hidden cursor-pointer"
+                                title={`Click to enlarge ${canonicalImageFile}`}
                               >
                                 <img
-                                  src={imgAsset.url}
-                                  alt={prompt?.shotTitle || row.imageId}
-                                  className="w-16 aspect-video object-cover rounded border border-slate-200 bg-slate-100"
+                                  src={imgDisplaySrc}
+                                  alt={shotTitle}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                 />
-                              </a>
-                            )}
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="font-mono font-semibold text-[#1D4ED8] whitespace-nowrap">
+                                <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-slate-950/75 text-white opacity-80 group-hover:opacity-100">
+                                  <Maximize2 className="w-2.5 h-2.5" />
+                                </span>
+                              </button>
+                            ) : (
+                              <div className="shrink-0 w-20 aspect-video rounded border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-[10px] font-mono text-slate-400">
                                 {row.imageId}
                               </div>
-                              {prompt?.shotTitle && (
-                                <div className="text-[11px] text-slate-700 leading-snug">
-                                  {prompt.shotTitle}
+                            )}
+
+                            <div className="min-w-0 space-y-1">
+                              <div>
+                                <span className="font-mono font-semibold text-[#1D4ED8] mr-1.5">
+                                  {row.imageId}
+                                </span>
+                                {prompt?.shotTitle && (
+                                  <span className="text-[11px] text-slate-700 leading-snug">
+                                    {prompt.shotTitle}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span className="text-slate-400">Img:</span>
+                                <span className="font-mono text-slate-800 font-medium break-all">
+                                  03_Scene_Images/{canonicalImageFile}
+                                </span>
+                                <CopyButton text={canonicalImageFile} label="Copy" />
+                              </div>
+
+                              {canonicalVideoFile && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <span className="text-[#0F766E] font-medium">Vid:</span>
+                                  <span className="font-mono text-[#0F766E] font-medium break-all">
+                                    03b_Animation_Clips/{canonicalVideoFile}
+                                  </span>
+                                  <CopyButton text={canonicalVideoFile} label="Copy" />
                                 </div>
                               )}
-                              <div className="flex flex-wrap items-center gap-x-2 text-[10px]">
+
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] pt-0.5">
                                 {hasImg && (
-                                  <a
-                                    href={imgAsset.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[#0F766E] hover:underline font-medium"
-                                  >
-                                    Image ↗
-                                  </a>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewItem({
+                                          kind: 'image',
+                                          src: imgDisplaySrc,
+                                          remoteUrl: isSafeHttpUrl(imgAsset.url) ? imgAsset.url : undefined,
+                                          title: `#${row.order} · ${row.imageId} — ${shotTitle}`,
+                                          fileName: canonicalImageFile,
+                                          storagePath: `generated_assets/${episodeFolder}/03_Scene_Images/${canonicalImageFile}`,
+                                          subtitle: `${row.sceneId} · ${row.provisionalDurationSec}s`,
+                                          savedOnServer: Boolean(imgAsset.localPath),
+                                        })
+                                      }
+                                      className="text-[#0F766E] hover:underline font-medium cursor-pointer"
+                                    >
+                                      View image
+                                    </button>
+                                    {imgDownloadHref && (
+                                      <a
+                                        href={imgDownloadHref}
+                                        download={canonicalImageFile}
+                                        target={imgDownloadHref.startsWith('/api/') ? undefined : '_blank'}
+                                        rel="noopener noreferrer"
+                                        className="text-slate-600 hover:underline"
+                                      >
+                                        DL img
+                                      </a>
+                                    )}
+                                    {!imgAsset.localPath && isSafeHttpUrl(imgAsset.url) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleSaveAssetToServer('images', row.imageId, imgAsset, {
+                                            episodeFolder,
+                                            subFolder: '03_Scene_Images',
+                                            fileName: canonicalImageFile,
+                                          })
+                                        }
+                                        className="text-[#B45309] hover:underline font-medium cursor-pointer"
+                                      >
+                                        Save img
+                                      </button>
+                                    )}
+                                  </>
                                 )}
-                                {hasVid && (
-                                  <a
-                                    href={vidAsset.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[#1D4ED8] hover:underline font-medium"
-                                  >
-                                    Video ↗
-                                  </a>
+                                {hasVid && canonicalVideoFile && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewItem({
+                                          kind: 'video',
+                                          src: vidDisplaySrc,
+                                          remoteUrl: isSafeHttpUrl(vidAsset.url) ? vidAsset.url : undefined,
+                                          title: `#${row.order} · ${row.imageId} — ${shotTitle}`,
+                                          fileName: canonicalVideoFile,
+                                          storagePath: `generated_assets/${episodeFolder}/03b_Animation_Clips/${canonicalVideoFile}`,
+                                          subtitle: `${snappedAnimSec}s 03b clip`,
+                                          savedOnServer: Boolean(vidAsset.localPath),
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-0.5 text-[#1D4ED8] hover:underline font-medium cursor-pointer"
+                                    >
+                                      <Play className="w-2.5 h-2.5" />
+                                      <span>Play clip</span>
+                                    </button>
+                                    {vidDownloadHref && (
+                                      <a
+                                        href={vidDownloadHref}
+                                        download={canonicalVideoFile}
+                                        target={vidDownloadHref.startsWith('/api/') ? undefined : '_blank'}
+                                        rel="noopener noreferrer"
+                                        className="text-slate-600 hover:underline"
+                                      >
+                                        DL clip
+                                      </a>
+                                    )}
+                                  </>
                                 )}
                                 {!hasImg && !hasVid && (
-                                  <span className="text-slate-400">Not generated yet</span>
+                                  <span className="text-slate-400">Pending generation</span>
                                 )}
                               </div>
                             </div>
@@ -343,15 +583,17 @@ export function Stage04View({
                           )}
                         </td>
                         <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
-                          <div>{row.audioFilename}</div>
-                          {hasAud && (
+                          <div className="text-[11px]">{row.audioFilename}</div>
+                          <div className="text-[10px] text-slate-400">04_Voiceover_Audio/</div>
+                          {hasAud && audDownloadHref && (
                             <a
-                              href={audAsset.url}
-                              target="_blank"
+                              href={audDownloadHref}
+                              download={row.audioFilename}
+                              target={audDownloadHref.startsWith('/api/') ? undefined : '_blank'}
                               rel="noopener noreferrer"
                               className="text-[10px] text-[#0F766E] hover:underline font-sans font-medium"
                             >
-                              Audio ↗
+                              {audAsset.localPath ? 'Download saved' : 'Download'}
                             </a>
                           )}
                         </td>
@@ -380,14 +622,22 @@ export function Stage04View({
         );
       })()}
 
-      {tab === 'tts' && (
+      {tab === 'tts' && (() => {
+        const missingAudioItems = ttsFiles
+          .filter((f) => audioAssets[f.sceneId]?.status !== 'success')
+          .map((f) => ({
+            sceneId: f.sceneId,
+            text: ttsViewMode === 'elevenlabs_v4' ? f.elevenLabsV4Text : f.spokenText,
+            audioFilename: f.audioFilename,
+          }));
+        return (
         <div className="space-y-4">
           {kieConfigured === false && (
             <div className="px-4 py-2.5 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E]">
               Add <span className="font-mono font-semibold">KIE_API_KEY</span> in AI Studio Secrets to enable live ElevenLabs V4 audio generation.
             </div>
           )}
-          <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="text-xs font-semibold text-slate-900">
                 {ttsViewMode === 'elevenlabs_v4'
@@ -399,30 +649,61 @@ export function Stage04View({
                   ? `Active preset: ${presets.tts.model} · Voice: ${presets.tts.voice} · Stability: ${presets.tts.stability} · Similarity: ${presets.tts.similarity_boost} · Effects: ${presets.tts.audio_effects_enabled ? 'On' : 'Off'} (edit in Settings).`
                   : `Sliced word-for-word from your Master Script (${episode.stage02?.scriptVersion}) in code — zero paraphrasing drift for Sarvam AI or Human VO.`}
               </p>
+              <div className="text-[11px] text-slate-500">
+                Audio folder:{' '}
+                <span className="font-mono text-slate-700">generated_assets/{episodeFolder}/04_Voiceover_Audio/</span>
+              </div>
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeAudioBatch && (
+                <button
+                  type="button"
+                  onClick={stopAudioBatch}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#B45309] text-white hover:bg-[#92400E] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Stop Batch ({activeAudioBatch.current}/{activeAudioBatch.total})</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setTtsViewMode('elevenlabs_v4')}
-                className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
-                  ttsViewMode === 'elevenlabs_v4'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                disabled={Boolean(activeAudioBatch) || missingAudioItems.length === 0}
+                onClick={() => void runAudioBatch(missingAudioItems)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
-                V4 Auto-Tagged
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>
+                  {activeAudioBatch
+                    ? `Generating ${activeAudioBatch.current}/${activeAudioBatch.total}...`
+                    : missingAudioItems.length > 0
+                      ? `Generate All Audio (${missingAudioItems.length})`
+                      : 'All Scene Audio Generated'}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setTtsViewMode('clean')}
-                className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
-                  ttsViewMode === 'clean'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Clean Words
-              </button>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+                <button
+                  type="button"
+                  onClick={() => setTtsViewMode('elevenlabs_v4')}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+                    ttsViewMode === 'elevenlabs_v4'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  V4 Auto-Tagged
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTtsViewMode('clean')}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+                    ttsViewMode === 'clean'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Clean Words
+                </button>
+              </div>
             </div>
           </div>
 
@@ -432,6 +713,7 @@ export function Stage04View({
             const copyLabel = ttsViewMode === 'elevenlabs_v4' ? 'Copy V4 tagged' : 'Copy clean text';
             const audioAsset = audioAssets[file.sceneId];
             const isGenerating = Boolean(inFlightAudio[file.sceneId]);
+            const audioStoragePath = `generated_assets/${episodeFolder}/04_Voiceover_Audio/${audioAsset?.fileName || file.audioFilename}`;
             const downloadName =
               ttsViewMode === 'elevenlabs_v4'
                 ? `${file.sceneId}_ElevenLabsV4_Script.txt`
@@ -449,12 +731,16 @@ export function Stage04View({
                         <> · {file.v4TagCount} auto emotion tag{file.v4TagCount === 1 ? '' : 's'}</>
                       )}
                     </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 break-all">
+                      <span>{audioAsset?.localPath ? 'Saved in:' : 'Target path:'}</span>{' '}
+                      <span className="font-mono text-slate-700">{audioStoragePath}</span>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={isGenerating}
-                      onClick={() => void handleGenerateAudio(file.sceneId, activeText)}
+                      disabled={isGenerating || Boolean(activeAudioBatch)}
+                      onClick={() => void handleGenerateAudio(file.sceneId, activeText, file.audioFilename)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
                       {isGenerating ? (
@@ -473,7 +759,7 @@ export function Stage04View({
                     {audioAsset?.status === 'pending' && audioAsset.taskId && !isGenerating && (
                       <button
                         type="button"
-                        onClick={() => void handleCheckAudioStatus(file.sceneId, audioAsset)}
+                        onClick={() => void handleCheckAudioStatus(file.sceneId, audioAsset, file.audioFilename)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -504,52 +790,73 @@ export function Stage04View({
                   </div>
                 </div>
 
-                {audioAsset && (
-                  <div>
-                    {audioAsset.status === 'pending' && (
-                      <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
-                        <RefreshCw className={`w-3 h-3 text-[#1D4ED8] ${isGenerating ? 'animate-spin' : ''}`} />
-                        <span>
-                          Generating voiceover on <span className="font-mono">{audioAsset.model}</span>
-                          {audioAsset.taskId ? ` (Task ${audioAsset.taskId})` : ''}…
-                        </span>
-                        {audioAsset.error && <span className="text-[#B45309]">{audioAsset.error}</span>}
-                      </div>
-                    )}
-                    {audioAsset.status === 'fail' && (
-                      <div className="px-3 py-2 bg-[#FEF2F2] border border-[#FECACA] rounded text-[11px] text-[#991B1B]">
-                        {audioAsset.error || 'Voiceover generation failed on Kie.ai.'}
-                      </div>
-                    )}
-                    {audioAsset.status === 'success' && isSafeHttpUrl(audioAsset.url) && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center gap-3">
-                        <audio src={audioAsset.url} controls className="w-full sm:flex-1 max-w-md h-9" />
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] shrink-0">
-                          <a
-                            href={audioAsset.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>Open</span>
-                          </a>
-                          <a
-                            href={audioAsset.url}
-                            download={file.audioFilename}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Download</span>
-                          </a>
-                          <span className="text-slate-500">14-day link</span>
+                {audioAsset && (() => {
+                  const audDisplaySrc = audioAsset.localPath || audioAsset.url || '';
+                  const audDownloadHref =
+                    audioAsset.localPath && audioAsset.localPath.startsWith('/api/assets/')
+                      ? `${audioAsset.localPath}?download=1`
+                      : audioAsset.url;
+                  return (
+                    <div>
+                      {audioAsset.status === 'pending' && (
+                        <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+                          <RefreshCw className={`w-3 h-3 text-[#1D4ED8] ${isGenerating ? 'animate-spin' : ''}`} />
+                          <span>
+                            Generating voiceover on <span className="font-mono">{audioAsset.model}</span>
+                            {audioAsset.taskId ? ` (Task ${audioAsset.taskId})` : ''}…
+                          </span>
+                          {audioAsset.error && <span className="text-[#B45309]">{audioAsset.error}</span>}
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      )}
+                      {audioAsset.status === 'fail' && (
+                        <div className="px-3 py-2 bg-[#FEF2F2] border border-[#FECACA] rounded text-[11px] text-[#991B1B]">
+                          {audioAsset.error || 'Voiceover generation failed on Kie.ai.'}
+                        </div>
+                      )}
+                      {audioAsset.status === 'success' && isSafeMediaSrc(audDisplaySrc) && (
+                        <div className="p-3 bg-slate-50 border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center gap-3">
+                          <audio src={audDisplaySrc} controls className="w-full sm:flex-1 max-w-md h-9" />
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] shrink-0">
+                            {audioAsset.localPath ? (
+                              <span className="inline-flex items-center gap-1 text-[#0F766E] font-medium">
+                                <HardDrive className="w-3 h-3" />
+                                <span>Saved on backend</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSaveAssetToServer(
+                                    'audio',
+                                    file.sceneId,
+                                    audioAsset,
+                                    getAudioSaveMeta(file.audioFilename)
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 text-[#B45309] hover:underline font-medium cursor-pointer"
+                              >
+                                <HardDrive className="w-3 h-3" />
+                                <span>Save to backend</span>
+                              </button>
+                            )}
+                            {audDownloadHref && (
+                              <a
+                                href={audDownloadHref}
+                                download={file.audioFilename}
+                                target={audDownloadHref.startsWith('/api/') ? undefined : '_blank'}
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 font-medium"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Download</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
                   {activeText}
@@ -572,7 +879,8 @@ export function Stage04View({
             );
           })}
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'music' && (
         <div className="space-y-4">
@@ -807,6 +1115,8 @@ export function Stage04View({
           </div>
         </div>
       )}
+
+      <MediaPreviewModal item={previewItem} onClose={() => setPreviewItem(null)} />
     </div>
   );
 }

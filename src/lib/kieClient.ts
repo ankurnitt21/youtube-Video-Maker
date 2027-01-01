@@ -1,4 +1,5 @@
 import type { GeneratedAssetItem, ModelPresets } from '../types/studio';
+import type { AssetSaveMeta } from './assetNaming';
 
 interface KieCreateResponse {
   taskId: string;
@@ -11,6 +12,8 @@ interface KieStatusResponse {
   status: 'pending' | 'success' | 'fail';
   url?: string;
   urls?: string[];
+  localPath?: string;
+  fileName?: string;
   error?: string;
 }
 
@@ -129,28 +132,55 @@ export async function startKieVideo(
   return parseJsonOrThrow<KieCreateResponse>(res);
 }
 
+export async function archiveKieAsset(
+  url: string,
+  saveMeta: AssetSaveMeta
+): Promise<{ localPath: string; fileName: string }> {
+  const res = await fetch('/api/kie/archive', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url,
+      episodeFolder: saveMeta.episodeFolder,
+      subFolder: saveMeta.subFolder,
+      fileName: saveMeta.fileName,
+    }),
+  });
+  return parseJsonOrThrow<{ localPath: string; fileName: string }>(res);
+}
+
 export async function pollKieStatus(
   taskId: string,
-  provider: 'jobs' | 'veo'
+  provider: 'jobs' | 'veo',
+  saveMeta?: AssetSaveMeta
 ): Promise<KieStatusResponse> {
-  const res = await fetch(
-    `/api/kie/status?taskId=${encodeURIComponent(taskId)}&provider=${encodeURIComponent(provider)}`
-  );
+  const params = new URLSearchParams({
+    taskId,
+    provider,
+  });
+  if (saveMeta) {
+    params.set('episodeFolder', saveMeta.episodeFolder);
+    params.set('subFolder', saveMeta.subFolder);
+    params.set('fileName', saveMeta.fileName);
+  }
+  const res = await fetch(`/api/kie/status?${params.toString()}`, { cache: 'no-store' });
   return parseJsonOrThrow<KieStatusResponse>(res);
 }
 
 export async function runKieJobWithPolling(
   startFn: () => Promise<KieCreateResponse>,
   onUpdate: (asset: GeneratedAssetItem) => void,
-  options?: { maxAttempts?: number; intervalMs?: number }
+  options?: { maxAttempts?: number; intervalMs?: number; saveMeta?: AssetSaveMeta }
 ): Promise<GeneratedAssetItem> {
   const maxAttempts = options?.maxAttempts ?? 90;
   const intervalMs = options?.intervalMs ?? 3500;
+  const saveMeta = options?.saveMeta;
   const created = await startFn();
   const initial: GeneratedAssetItem = {
     taskId: created.taskId,
     provider: created.provider,
     status: 'pending',
+    fileName: saveMeta?.fileName,
     model: created.model,
     updatedAt: new Date().toISOString(),
   };
@@ -159,12 +189,14 @@ export async function runKieJobWithPolling(
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise((r) => setTimeout(r, i < 3 ? 2500 : intervalMs));
     try {
-      const polled = await pollKieStatus(created.taskId, created.provider);
+      const polled = await pollKieStatus(created.taskId, created.provider, saveMeta);
       if (polled.status === 'success' && polled.url) {
         const done: GeneratedAssetItem = {
           ...initial,
           status: 'success',
           url: polled.url,
+          localPath: polled.localPath,
+          fileName: polled.fileName || saveMeta?.fileName,
           updatedAt: new Date().toISOString(),
         };
         onUpdate(done);

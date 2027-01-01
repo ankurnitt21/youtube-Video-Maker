@@ -22,6 +22,7 @@ import { CopyButton } from './CopyButton';
 
 interface SettingsViewProps {
   config: ChannelConfig;
+  hasGeminiKey: boolean | null;
   kieConfigured: boolean | null;
   onRefreshKieHealth: () => void;
   onChangeConfig: (next: ChannelConfig) => void;
@@ -30,6 +31,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   config,
+  hasGeminiKey,
   kieConfigured,
   onRefreshKieHealth,
   onChangeConfig,
@@ -114,6 +116,83 @@ export function SettingsView({
           <span>Reset defaults</span>
         </button>
       </div>
+
+      {/* Server & Local .env Key Status */}
+      <section className="bg-white border border-slate-200 rounded-md p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Server &amp; Local .env API Key Status</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              For security, API keys are never typed or stored in browser UI — they are read strictly on the backend server from your <span className="font-mono">.env</span> file (local) or Secrets.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onRefreshKieHealth();
+              void loadLivePricing(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingPricing ? 'animate-spin' : ''}`} />
+            <span>Re-check .env Keys</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+            <div>
+              <div className="font-mono font-semibold text-slate-900">GEMINI_API_KEY</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Stages 01–06 AI scripts, prompts &amp; audit</div>
+            </div>
+            <span
+              className={`font-mono text-[11px] font-semibold ${
+                hasGeminiKey === true
+                  ? 'text-[#0F766E]'
+                  : hasGeminiKey === false
+                    ? 'text-[#B45309]'
+                    : 'text-slate-400'
+              }`}
+            >
+              {hasGeminiKey === true ? 'Configured' : hasGeminiKey === false ? 'Missing in .env' : 'Checking…'}
+            </span>
+          </div>
+          <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+            <div>
+              <div className="font-mono font-semibold text-slate-900">KIE_API_KEY</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Muse 2.0 images, Veo/Grok video &amp; ElevenLabs V4 TTS</div>
+            </div>
+            <span
+              className={`font-mono text-[11px] font-semibold ${
+                kieConfigured === true
+                  ? 'text-[#0F766E]'
+                  : kieConfigured === false
+                    ? 'text-[#B45309]'
+                    : 'text-slate-400'
+              }`}
+            >
+              {kieConfigured === true ? 'Configured' : kieConfigured === false ? 'Missing in .env' : 'Checking…'}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-slate-700">
+              Local <span className="font-mono">.env</span> setup (see <span className="font-mono">LOCAL_SETUP.md</span> for full steps)
+            </span>
+            <CopyButton
+              text={'GEMINI_API_KEY="your_google_gemini_api_key"\nKIE_API_KEY="your_kie_ai_api_key"\nPORT=3000'}
+              label="Copy .env template"
+            />
+          </div>
+          <pre className="text-[11px] font-mono text-slate-700 whitespace-pre-wrap leading-relaxed">
+{`GEMINI_API_KEY="your_google_gemini_api_key"
+KIE_API_KEY="your_kie_ai_api_key"
+PORT=3000`}
+          </pre>
+        </div>
+      </section>
 
       {/* Identity */}
       <section className="bg-white border border-slate-200 rounded-md p-6 space-y-4">
