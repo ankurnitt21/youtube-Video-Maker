@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowRight, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, Download, FolderArchive, Plus, Trash2, Upload } from 'lucide-react';
 import type { ChannelConfig, Episode, Pillar } from '../types/studio';
 import { PILLARS } from '../lib/defaults';
 import { runDeterministicAudit } from '../lib/engines';
@@ -20,6 +20,7 @@ interface OverviewViewProps {
   onOpenEpisode: (id: string, view?: 'intake' | 'stage01') => void;
   onDeleteEpisode: (id: string) => void;
   onExportWorkspaceJson: () => void;
+  onDownloadAllAssetsZip: () => void;
   onImportWorkspaceJson: (file: File) => void;
   onOpenPlaybook: () => void;
   onOpenSettings: () => void;
@@ -33,6 +34,7 @@ export function OverviewView({
   onOpenEpisode,
   onDeleteEpisode,
   onExportWorkspaceJson,
+  onDownloadAllAssetsZip,
   onImportWorkspaceJson,
   onOpenPlaybook,
   onOpenSettings,
@@ -109,6 +111,15 @@ export function OverviewView({
               e.target.value = '';
             }}
           />
+          <button
+            type="button"
+            onClick={onDownloadAllAssetsZip}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#1D4ED8]/30 bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Download all saved images, clips, audio, and thumbnails from generated_assets/"
+          >
+            <FolderArchive className="w-3.5 h-3.5" />
+            <span>Download Media (.zip)</span>
+          </button>
           <button
             type="button"
             onClick={onExportWorkspaceJson}

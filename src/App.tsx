@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Menu, Plus } from 'lucide-react';
+import { Download, FolderArchive, Menu, Plus } from 'lucide-react';
 import type {
   AnimationPlanData,
   ChannelConfig,
@@ -22,6 +22,7 @@ import { runDeterministicAudit } from './lib/engines';
 import { checkKieHealth } from './lib/kieClient';
 import { useAutoArchiveAssets } from './lib/useAutoArchiveAssets';
 import { buildEpisodeMarkdownPackage, downloadTextFile, slugify } from './lib/exporter';
+import { getEpisodeFolder } from './lib/assetNaming';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { IntakeView } from './components/IntakeView';
@@ -224,6 +225,35 @@ export default function App() {
       md
     );
     notify('Downloaded full episode Markdown package');
+  };
+
+  const handleDownloadAssetsZip = async (episodeFolder?: string) => {
+    try {
+      const url = episodeFolder
+        ? `/api/assets/zip?episodeFolder=${encodeURIComponent(episodeFolder)}`
+        : '/api/assets/zip';
+      const res = await fetch(url);
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'No saved media files found on server yet.');
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = episodeFolder ? `generated_assets_${episodeFolder}.zip` : 'generated_assets.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+      notify(
+        episodeFolder
+          ? `Downloaded generated_assets_${episodeFolder}.zip`
+          : 'Downloaded generated_assets.zip'
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to download media ZIP.');
+    }
   };
 
   // --- Stage API Runners ---
@@ -512,14 +542,25 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             {activeEpisode && (
-              <button
-                type="button"
-                onClick={handleExportActiveEpisodeMd}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Export Episode</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadAssetsZip(getEpisodeFolder(activeEpisode.episodeNumber))}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#1D4ED8]/30 bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0 cursor-pointer"
+                  title={`Download generated_assets/${getEpisodeFolder(activeEpisode.episodeNumber)}/ as ZIP`}
+                >
+                  <FolderArchive className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Download Media (.zip)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportActiveEpisodeMd}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export Episode</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -560,6 +601,7 @@ export default function App() {
               }}
               onDeleteEpisode={handleDeleteEpisode}
               onExportWorkspaceJson={handleExportWorkspaceJson}
+              onDownloadAllAssetsZip={() => void handleDownloadAssetsZip()}
               onImportWorkspaceJson={(file) => void handleImportWorkspaceJson(file)}
               onOpenPlaybook={() => setActiveView('playbook')}
               onOpenSettings={() => setActiveView('settings')}

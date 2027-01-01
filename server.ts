@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import path from 'node:path';
 import fs from 'node:fs';
+import JSZip from 'jszip';
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL = 'gemini-helium';
@@ -2241,6 +2242,75 @@ async function archiveRemoteMediaToDisk(
   await fs.promises.writeFile(safeTarget.fullPath, Buffer.from(arrBuf));
   return { localPath: safeTarget.publicPath, fileName };
 }
+
+async function collectFilesRecursively(dir: string, baseDir: string): Promise<Array<{ rel: string; full: string }>> {
+  const results: Array<{ rel: string; full: string }> = [];
+  if (!fs.existsSync(dir)) return results;
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const full = path.resolve(dir, entry.name);
+    if (!full.startsWith(baseDir + path.sep)) continue;
+    if (entry.isDirectory()) {
+      const nested = await collectFilesRecursively(full, baseDir);
+      results.push(...nested);
+    } else if (entry.isFile()) {
+      const rel = path.relative(baseDir, full).split(path.sep).join('/');
+      results.push({ rel, full });
+    }
+  }
+  return results;
+}
+
+app.get('/api/assets/zip', async (req: Request, res: Response) => {
+  try {
+    const rawEpisode = String(req.query.episodeFolder || '').trim();
+    let targetDir = ASSETS_ROOT;
+    let downloadName = 'generated_assets.zip';
+
+    if (rawEpisode) {
+      if (!isSafePathSegment(rawEpisode)) {
+        res.status(400).json({ error: 'Invalid episodeFolder parameter.' });
+        return;
+      }
+      targetDir = path.resolve(ASSETS_ROOT, rawEpisode);
+      if (!targetDir.startsWith(ASSETS_ROOT + path.sep)) {
+        res.status(400).json({ error: 'Invalid episode folder path.' });
+        return;
+      }
+      downloadName = `generated_assets_${rawEpisode}.zip`;
+    }
+
+    const files = await collectFilesRecursively(targetDir, ASSETS_ROOT);
+    if (files.length === 0) {
+      res.status(404).json({
+        error: rawEpisode
+          ? `No saved media files found in generated_assets/${rawEpisode}/ yet.`
+          : 'No saved media files found in generated_assets/ yet.',
+      });
+      return;
+    }
+
+    const zip = new JSZip();
+    for (const file of files) {
+      const buf = await fs.promises.readFile(file.full);
+      zip.file(`generated_assets/${file.rel}`, buf);
+    }
+
+    const zipBuffer = await zip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 3 },
+    });
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.send(zipBuffer);
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
 
 app.get('/api/assets/:episodeFolder/:subFolder/:fileName', (req: Request, res: Response) => {
   const episodeFolder = String(req.params.episodeFolder || '');
