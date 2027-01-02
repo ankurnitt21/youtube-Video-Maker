@@ -1634,6 +1634,35 @@ function computeStage05SeoLint(data: Record<string, unknown>): string[] {
     warnings.push(`Tags total length is ${tagsLen} chars (exceeds YouTube 500-char limit).`);
   }
 
+  // 8. Unresolved bracket placeholders (zero LLM cost)
+  const placeholderRegex = /\[(?:INSERT_[A-Z0-9_]+|CHANNEL_NAME|TBD|TODO|PLACEHOLDER[^\]]*)\]/gi;
+  const placeholderFields: Array<{ label: string; value: string }> = [
+    { label: 'Description', value: description },
+    { label: 'Pinned Comment', value: String(data.pinnedComment || '') },
+  ];
+  if (seoMeta.englishTranslatedDescription) {
+    placeholderFields.push({
+      label: 'English Translated Description',
+      value: String(seoMeta.englishTranslatedDescription),
+    });
+  }
+  for (const field of placeholderFields) {
+    const matches = field.value.match(placeholderRegex);
+    if (!matches || matches.length === 0) continue;
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const m of matches) {
+      const key = m.toUpperCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(m);
+      }
+    }
+    warnings.push(
+      `${field.label} still contains unresolved placeholder(s): ${unique.join(', ')} — replace before uploading.`
+    );
+  }
+
   return warnings;
 }
 
