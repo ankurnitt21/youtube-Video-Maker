@@ -4,6 +4,7 @@ import { GoogleGenAI } from '@google/genai';
 import path from 'node:path';
 import fs from 'node:fs';
 import JSZip from 'jszip';
+import { loadStagePrompt, loadTemplatePrompt } from './promptLoader.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL = 'gemini-helium';
@@ -168,33 +169,26 @@ app.post('/api/studio/research', async (req: Request, res: Response) => {
       return;
     }
 
-    const systemInstruction = `You are the Research Director and Story Development Director of an India-first Hindi/Hinglish faceless 2D YouTube documentary studio.
-Follow strict evidence-led documentary standards:
-- Synthesize ONLY from the uploaded research sources provided in the user message. Never fabricate citations, figures, quotes, URLs, interviews, private events, or competitor analytics.
-- Assign stable IDs CLM-001, CLM-002, ... for every material claim, single proposition per claim.
-- Distinguish facts, calculations, allegations, interpretations, and illustrative assumptions.
-- Preserve exact dates, financial periods, currency, standalone/consolidated entity scope, units, and denominators. Never conflate revenue, EBITDA, operating profit, PAT, cash flow, or market value.
-- Surface every contradiction, missing figure, or weak source in gapsAndConflicts. Do NOT silently fill gaps with plausible assumptions.
-- Recommend releaseDecision = "NOT READY" if core facts required to answer the central question are absent, severely contradicted, or unsupported; "READY WITH QUALIFICATIONS" if usable with disclosed caveats; "READY FOR SCRIPT" only when well-grounded.
-- Output strictly valid JSON matching the schema.`;
-
-    const contextText = `
-EPISODE BRIEF:
-- Title/Topic: ${String(episode.title)}
-- Pillar: ${String(episode.pillar)}
-- Intended Audience Problem: ${String(episode.targetAudienceProblem || 'Explain the real mechanism clearly for Indian viewers')}
-- Geography: ${String(episode.geography || 'India')}
-- Date/Period Cutoff: ${String(episode.dateRangeCutoff || 'Verify dates strictly from uploaded sources')}
-- Entity Scope: ${String(episode.entityScope || 'Use exact scope disclosed in sources')}
-- Constraints: ${String(episode.constraints || 'None')}
-
-CHANNEL CONFIG:
-- Channel Promise: ${String(config?.channelPromise || '')}
-- Target Runtime: ${Number(config?.targetMinMinutes || 12)}-${Number(config?.targetMaxMinutes || 16)} minutes
-- Recurring 2D Host Enabled: ${Boolean(config?.enableRecurringHost)} (${String(config?.hostName || 'Guide')})
-- Enforce Public Source Sheet: ${Boolean(config?.enforcePublicSourceSheet)}
-
-Analyze every uploaded source thoroughly and produce the complete Stage 01 Research & Story package (include at least 8-18 precise claims if supported by sources, calculation register, conflict/gap register, story blueprint, source register, and honest release decision).`;
+    const { systemInstruction, userPrompt: contextText } = await loadStagePrompt(
+      'stage_01_research/step_01_research_and_blueprint.md',
+      {
+        EPISODE_TITLE: String(episode.title),
+        EPISODE_PILLAR: String(episode.pillar),
+        TARGET_AUDIENCE_PROBLEM: String(
+          episode.targetAudienceProblem || 'Explain the real mechanism clearly for Indian viewers'
+        ),
+        GEOGRAPHY: String(episode.geography || 'India'),
+        DATE_RANGE_CUTOFF: String(episode.dateRangeCutoff || 'Verify dates strictly from uploaded sources'),
+        ENTITY_SCOPE: String(episode.entityScope || 'Use exact scope disclosed in sources'),
+        CONSTRAINTS: String(episode.constraints || 'None'),
+        CHANNEL_PROMISE: String(config?.channelPromise || ''),
+        TARGET_MIN_MINUTES: Number(config?.targetMinMinutes || 12),
+        TARGET_MAX_MINUTES: Number(config?.targetMaxMinutes || 16),
+        ENABLE_RECURRING_HOST: Boolean(config?.enableRecurringHost),
+        HOST_NAME: String(config?.hostName || 'Guide'),
+        ENFORCE_PUBLIC_SOURCE_SHEET: Boolean(config?.enforcePublicSourceSheet),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -390,56 +384,30 @@ app.post('/api/studio/script', async (req: Request, res: Response) => {
     const targetWordsMin = Math.round(minMin * wpm);
     const targetWordsMax = Math.round(maxMin * wpm);
 
-    const everydayRule =
-      config?.enforceEverydayHinglish !== false
-        ? `
-MIDDLE-CLASS EVERYDAY STORYTELLING (STRICT — DEFAULT ON):
-- Audience = everyday Indian middle-class family. They want a gripping story and constant curiosity ("आगे क्या होने वाला है?"), NOT a dry textbook or report.
-- ZERO JARGON & ZERO ABBREVIATIONS IN SPOKEN NARRATION: NEVER speak unexplained technical or business acronyms (like COGS, EBITDA, PBT, PAT, CCC, DSO, DIO, DPO, ROCE, ROE, CAGR, CapEx, OpEx, YoY, QoQ, bps, B2B, D2C, GMV, etc.) in spoken words! Translate any jargon into simple kitchen-table Hindi/Hinglish.
-- SIMPLE MENTAL MATH ONLY (when numbers appear): Do NOT speak formulas, equations, ratios, or awkward decimal percentages like "14.37%" or "6.82%" inside narration. Convert them to easy mental pictures (e.g., "₹100 में से करीब ₹85...", "10 में से 8 लोग...").
-- Put exact audited figures, percentages, formulas, and scope labels strictly inside "graphicCallout" (for the screen editor), NOT stuffed into the spoken sentence!
-- KEEP CURIOSITY ALIVE EVERY BEAT: End beats with natural everyday intrigue ("लेकिन यहीं एक पेंच है...", "आखिर इसके पीछे असली वजह क्या थी?").`
-        : '';
-
-    const systemInstruction = `You are a Documentary Scriptwriter and Story Editor for an India-first Hindi/Hinglish 2D YouTube channel.
-Storytelling & Retention Rules (creative targets, not measured formulas):
-- Target roughly 60% engaging narrative & visual storytelling, 25% clear concept/mechanism explanations, and 15% evidence, statistics & caveats.
-- HUMAN-FIRST, NUMBER-SECOND: Never sound like a dry report. Always create relatable curiosity first (everyday consequence, human question, or relatable unit), THEN bring in the simple supporting fact (with exact proof in graphicCallout).
-- RECURRING HUMAN THREAD: Define a clear illustrative thread (e.g., an everyday person, family, worker, or recurring object — explicitly illustrative, never pretending to be real testimony) and weave it through opening, middle explanations, trade-offs, challenge/turning point, AND payoff. Do NOT let the protagonist disappear in the middle!
-- VARY STORYTELLING MODES: Do NOT repeat "myth -> stat -> explain -> caveat" across every scene. Rotate storytellingMode across scenes (mystery, investigation, visual_demo, comparison, human_dilemma, business_challenge, payoff).
-- STRONG BRIDGE HOOKS: Every scene's "transition" MUST pay off the current question while sparking curiosity for the NEXT section.
-- EXPLICIT SCOPE: Set "scopeLabel" per scene (standalone / consolidated / mixed_labeled / not_applicable). Whenever multiple entity/data scopes appear in the same episode, add an explicit scope badge note inside "graphicCallout" so editors display it clearly on screen.
-${everydayRule}
-
-Factual & Format Rules:
-- Natural, conversational Hindi/Hinglish (Devanagari where natural, familiar everyday words). No textbook Hindi, no AI filler, no repetitive robotic phrasing.
-- Inside each beat's "narration": PURE SPOKEN WORDS ONLY. Zero stage directions, camera cues, URLs, brackets, sound cues, or editor notes! Put visual/scope/exact-figure notes strictly in "graphicCallout".
-- Every material factual claim must reference an approved claim ID in "claimIds". NEVER invent new facts, quotes, or numbers. Avoid all prohibited claims.
-- Structure into 6 to 9 scenes (S01, S02, ...) with 3 to 5 beats each (S01_B01, ...).
-- Target spoken word count between ${targetWordsMin} and ${targetWordsMax} words (${minMin}-${maxMin} minutes at ${wpm} WPM).
-- Opening hook (S01_B01) must establish a truthful contradiction, stakes, or relatable dilemma early.
-- Include a Pronunciation Dictionary tailored for ${String(config?.ttsEngine || 'elevenlabs')}.`;
-
-    const prompt = `
-EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
-CONFIG: TTS Engine=${String(config?.ttsEngine)}, Speaking WPM=${wpm}, Target Runtime=${minMin}-${maxMin} min (${targetWordsMin}-${targetWordsMax} words), Recurring Host=${config?.enableRecurringHost ? String(config.hostName) : 'None (disembodied narrator)'}
-
-APPROVED STORY BLUEPRINT:
-${JSON.stringify(stage01.storyBlueprint, null, 2)}
-
-APPROVED CLAIM LEDGER:
-${JSON.stringify(stage01.claims, null, 2)}
-
-CALCULATIONS:
-${JSON.stringify(stage01.calculations || [], null, 2)}
-
-GAPS & REQUIRED QUALIFICATIONS:
-${JSON.stringify(stage01.gapsAndConflicts || [], null, 2)}
-
-PROHIBITED CLAIMS (DO NOT USE):
-${JSON.stringify(stage01.prohibitedClaims || [], null, 2)}
-
-Generate the complete, speakable Hindi/Hinglish master narration with scene IDs S01.. and beat IDs S01_B01.. strictly tracing to the approved claims, weaving the recurring illustrative thread across the full episode, varying storytelling modes, and explicitly tagging standalone vs consolidated scope.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_02_script/step_01_master_script.md',
+      {
+        TARGET_MIN_MINUTES: minMin,
+        TARGET_MAX_MINUTES: maxMin,
+        SPEAKING_WPM: wpm,
+        TARGET_WORDS_MIN: targetWordsMin,
+        TARGET_WORDS_MAX: targetWordsMax,
+        TTS_ENGINE: String(config?.ttsEngine || 'elevenlabs'),
+        EPISODE_TITLE: String(episode?.title || ''),
+        EPISODE_PILLAR: String(episode?.pillar || ''),
+        RECURRING_HOST_LABEL: config?.enableRecurringHost
+          ? String(config.hostName)
+          : 'None (disembodied narrator)',
+        STORY_BLUEPRINT_JSON: JSON.stringify(stage01.storyBlueprint, null, 2),
+        CLAIMS_JSON: JSON.stringify(stage01.claims, null, 2),
+        CALCULATIONS_JSON: JSON.stringify(stage01.calculations || [], null, 2),
+        GAPS_AND_CONFLICTS_JSON: JSON.stringify(stage01.gapsAndConflicts || [], null, 2),
+        PROHIBITED_CLAIMS_JSON: JSON.stringify(stage01.prohibitedClaims || [], null, 2),
+      },
+      {
+        ENFORCE_EVERYDAY_HINGLISH: config?.enforceEverydayHinglish !== false,
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -541,38 +509,31 @@ app.post('/api/studio/script-polish', async (req: Request, res: Response) => {
       return;
     }
 
-    const everydayPolish =
-      config?.enforceEverydayHinglish !== false
-        ? `
-6. SIMPLE MIDDLE-CLASS LANGUAGE & ZERO JARGON IN SPEECH: Strip ALL unexplained acronyms, formulas, and awkward decimal percentages out of spoken "narration". Replace them with everyday Indian words and simple mental math (e.g., "₹100 में से करीब ₹85..." or "10 में से 8..."), keeping exact figures, formulas, and scope labels strictly inside "graphicCallout"!`
-        : '';
-
-    const systemInstruction = `You are a Senior Documentary Story Editor performing a Storytelling & Retention Polish Pass on an existing Hindi/Hinglish documentary script.
-ABSOLUTE FACTUAL LOCK:
-- Keep ALL verified numbers, dates, figures, units, entity/data scopes, claimIds, sceneIds, and beatIds 100% EXACT and UNCHANGED in factual meaning and inside "graphicCallout". Never invent new facts, quotes, or claims.
-- Do NOT rewrite this into a completely different documentary — keep the same scene structure and research backbone.
-
-WHAT TO IMPROVE (Target creative balance: ~60% narrative/visual storytelling, ~25% explanation, ~15% evidence/stats/caveats):
-1. HUMAN-FIRST NUMBERS: Whenever a beat opens cold like a dry report, lead with the relatable everyday unit/consequence FIRST, then keep spoken math simple and place exact audited figures inside "graphicCallout".
-2. RECURRING ILLUSTRATIVE THREAD: Keep the story's illustrative protagonist, family, worker, or recurring object visibly active across the MIDDLE scenes (core mechanisms, breakdowns, comparisons, trade-offs), not just intro and outro. Always clearly illustrative, never pretending to be real testimony.
-3. VARY STORYTELLING MODES: Break any repetitive "myth -> stat -> explain -> caveat" rhythm. Assign varied storytellingMode values across scenes (mystery, investigation, visual_demo, comparison, human_dilemma, business_challenge, payoff).
-4. STRONGER CURIOSITY & BRIDGE HOOKS: Keep an everyday Indian viewer wondering "आगे क्या होगा?" in every scene and upgrade each scene's "transition" into a compelling honest question leading into the next scene.
-5. VISUAL SCOPE CLARITY: Tag every scene's "scopeLabel" (standalone / consolidated / mixed_labeled / not_applicable) and make sure "graphicCallout" explicitly names scope whenever financial/dataset metrics appear.${everydayPolish}
-7. PURE SPOKEN TEXT: Zero brackets, stage directions, URLs, or cues inside beat narration.
-8. Output concise bullet notes in "retentionPassNotes" explaining what was improved in each scene.`;
-
-    const prompt = `
-EPISODE: ${String(episode?.title || '')}
-OPTIONAL REVIEW FEEDBACK TO ADDRESS:
-${String(customFeedback || 'Make spoken narration simple for an everyday Indian middle-class family: zero unexplained acronyms, zero formulas or decimal percentages in speech, keep the recurring human thread active in middle scenes, vary storytelling modes, keep curiosity high, and label data scope visually.')}
-
-CLAIM LEDGER (preserve accuracy strictly):
-${JSON.stringify((stage01?.claims || []).map((c: Record<string, unknown>) => ({ id: c.id, proposition: c.proposition, scope: c.entityScope, period: c.periodDescribed, qualification: c.requiredQualification })), null, 2)}
-
-CURRENT SCRIPT TO POLISH (keep exact sceneIds, beatIds, claimIds, and all verified numbers intact):
-${JSON.stringify(stage02, null, 2)}
-
-Return the polished Stage 02 scenes, updated recurringThread, storyEngine, pronunciationDictionary, and retentionPassNotes.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_02_script/step_02_retention_polish.md',
+      {
+        EPISODE_TITLE: String(episode?.title || ''),
+        CUSTOM_FEEDBACK: String(
+          customFeedback ||
+            'Make spoken narration simple for an everyday Indian middle-class family: zero unexplained acronyms, zero formulas or decimal percentages in speech, keep the recurring human thread active in middle scenes, vary storytelling modes, keep curiosity high, and label data scope visually.'
+        ),
+        CLAIMS_COMPACT_JSON: JSON.stringify(
+          (stage01?.claims || []).map((c: Record<string, unknown>) => ({
+            id: c.id,
+            proposition: c.proposition,
+            scope: c.entityScope,
+            period: c.periodDescribed,
+            qualification: c.requiredQualification,
+          })),
+          null,
+          2
+        ),
+        STAGE02_CURRENT_JSON: JSON.stringify(stage02, null, 2),
+      },
+      {
+        ENFORCE_EVERYDAY_HINGLISH: config?.enforceEverydayHinglish !== false,
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -690,16 +651,6 @@ app.post('/api/studio/visuals-bible', async (req: Request, res: Response) => {
 
     const mjParams = String(config?.midjourneyParams || '--ar 16:9 --v 6.1 --style raw');
 
-    const systemInstruction = `You are the Visual Director and Character Designer for a premium 2D illustrated Hindi/Hinglish YouTube documentary channel.
-Rules:
-- Default aesthetic: 16:9 landscape, premium flat/editorial 2D illustration, controlled clean outlines, expressive natural Indian characters, authentic Indian environments, cinematic restrained lighting, rich controlled color palette. Never photorealistic, never glossy 3D.
-- Character IDs: C01, C02... Reference prompts show full-body turnaround/neutral+expression sheet on clean neutral background with NO generated labels or text.
-- Master Reference Files: Every character MUST specify referenceFilePath as "03_Visual_Bible/<ID>_REF.png" (e.g., 03_Visual_Bible/C01_REF.png) and midjourneyRefNote explaining how to lock consistency using --cref <URL> --cw 100 (or lower cw for outfit swaps) and --sref <STYLE_REF_URL> so faces stay identical across scenes instead of relying on text repetition alone.
-- Location/Prop IDs: L01, L02..., P01, P02... Every location/prop MUST specify referenceFilePath as "03_Visual_Bible/<ID>_REF.png".
-- Narrator/Host (if enabled) is a guide, never a pretend credentialed financial/legal advisor. Fictional characters must NEVER be framed as real witnesses.
-- Avoid asking Midjourney to render accurate Hindi text, numbers, charts, or official seals/documents—those are added in DaVinci Resolve.
-- Include the user's configured Midjourney parameters (${mjParams}) at the end of copy-ready reference prompts, and note in continuityNotes that model version/style parameters should be verified on a 5-prompt pilot test before batching all scene images.`;
-
     const sceneDigest = stage02.scenes.map((s: Record<string, unknown>) => ({
       sceneId: s.sceneId,
       title: s.title,
@@ -712,16 +663,21 @@ Rules:
         : [],
     }));
 
-    const prompt = `
-EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
-RECURRING HOST: ${config?.enableRecurringHost ? `${String(config.hostName)} — ${String(config.hostDescription)}` : 'No recurring host'}
-MAP COMPLIANCE: ${config?.enforceSurveyOfIndiaMaps ? 'Any Indian map MUST specify Survey of India compliant borders (editor-added SVG recommended).' : 'Standard'}
-MIDJOURNEY PARAMS (editable starting default — test on 5-image pilot first): ${mjParams}
-
-SCENE DIGEST:
-${JSON.stringify(sceneDigest, null, 2)}
-
-Design the cohesive Visual Style Bible, 2-4 essential Characters (only what the story needs), and 3-6 reusable Locations/Props with stable IDs, master reference file paths, --cref/--sref workflow notes, and copy-paste-ready reference sheet prompts.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_03_visuals/step_01_visual_bible.md',
+      {
+        MIDJOURNEY_PARAMS: mjParams,
+        EPISODE_TITLE: String(episode?.title || ''),
+        EPISODE_PILLAR: String(episode?.pillar || ''),
+        RECURRING_HOST_TEXT: config?.enableRecurringHost
+          ? `${String(config.hostName)} — ${String(config.hostDescription)}`
+          : 'No recurring host',
+        MAP_COMPLIANCE_TEXT: config?.enforceSurveyOfIndiaMaps
+          ? 'Any Indian map MUST specify Survey of India compliant borders (editor-added SVG recommended).'
+          : 'Standard',
+        SCENE_DIGEST_JSON: JSON.stringify(sceneDigest, null, 2),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -819,39 +775,34 @@ app.post('/api/studio/visuals-scene', async (req: Request, res: Response) => {
 
     const mjParams = String(config?.midjourneyParams || '--ar 16:9 --v 6.1 --style raw');
 
-    const systemInstruction = `You are a Storyboard Artist and Visual Prompt Engineer for a cinematic 2D illustrated Hindi/Hinglish documentary channel (NOT an animated PowerPoint deck).
-Generate specific, beat-driven 16:9 image prompts (compatible with Muse 2.0 / Midjourney) for THIS single scene only.
-Rules:
-1. Visual Variety (Cinematic First): At least 70-75% of frames MUST be narrative/cinematic storytelling visuals (visualForm: scene, closeup, establishing, metaphor). Limit infographic-style frames (diagram, comparison, evidence_recreation) to at most 1 in 4 shots—only where a structured visual genuinely beats a real-world scene.
-2. IDs & Anchors: Image IDs MUST follow ${String(scene.sceneId)}_I01, ${String(scene.sceneId)}_I02, ... exactNarrationAnchor MUST be an EXACT VERBATIM substring copied character-for-character from that beat's narration text! Do NOT summarize or translate it.
-3. Reference Control: referenceIds MUST ONLY use IDs present in characters/locationsAndProps (e.g. C01, L01, P01). Populate referenceFilePaths with the exact matching file paths (e.g. 03_Visual_Bible/C01_REF.png).
-4. Multi-Character Layout: Whenever 2 or more character IDs (C01, C02, etc.) appear in the same shot, populate multiCharacterNote with explicit left/right/foreground/background placement, relative height/age, facing direction, and clothing/color separation so characters do not merge. Leave empty string "" for solo or zero-character shots.
-5. Technical & Financial Accuracy in Visual Metaphors: NEVER depict misleading factual or accounting flows (e.g., if numeric/financial, do not conflate accrual costs with instant cash outflows or double-count subset expenses; if historical/scientific, keep era and mechanism accurate).
-6. Overlay Verification: NEVER ask the image model to render accurate text, Hindi lettering, charts, numbers, watermarks, logos, or fake official seals—specify clean blank surfaces for DaVinci Resolve overlays. If overlayNeed mentions any number, percentage, currency figure, or technical metric, you MUST include either a Claim ID tag (e.g. "[CLM-003]") OR an explicit scope/definition/verify note (e.g. "verify scope & definition before render").
-7. Prompt Syntax: Include canonical character descriptions inline inside copyReadyPrompt and append ${mjParams} plus tailored negatives (--no text, watermark, photorealistic, 3d render, blurry, extra limbs, distorted faces, merged faces).`;
-
-    const prompt = `
-EPISODE: ${String(episode?.title || '')}
-STYLE BIBLE: ${JSON.stringify(styleBible || {})}
-AVAILABLE CHARACTERS: ${JSON.stringify((characters || []).map((c: Record<string, unknown>) => ({
-      id: c.id,
-      canonical: c.canonicalDescription,
-      palette: c.palette,
-      referenceFilePath: c.referenceFilePath || `03_Visual_Bible/${String(c.id)}_REF.png`,
-    })))}
-AVAILABLE LOCATIONS/PROPS: ${JSON.stringify((locationsAndProps || []).map((l: Record<string, unknown>) => ({
-      id: l.id,
-      kind: l.kind,
-      name: l.name,
-      canonical: l.canonicalDescription,
-      referenceFilePath: l.referenceFilePath || `03_Visual_Bible/${String(l.id)}_REF.png`,
-    })))}
-
-TARGET SCENE: ${String(scene.sceneId)} — ${String(scene.title)}
-BEATS (copy exactNarrationAnchor VERBATIM from narration; use claimIds for any numeric overlayNeed tags):
-${JSON.stringify(scene.beats, null, 2)}
-
-Produce the complete unique, cinematic-first image prompts for ${String(scene.sceneId)}.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_03_visuals/step_02_scene_image_prompts.md',
+      {
+        SCENE_ID: String(scene.sceneId),
+        SCENE_TITLE: String(scene.title || ''),
+        MIDJOURNEY_PARAMS: mjParams,
+        EPISODE_TITLE: String(episode?.title || ''),
+        STYLE_BIBLE_JSON: JSON.stringify(styleBible || {}),
+        CHARACTERS_JSON: JSON.stringify(
+          (characters || []).map((c: Record<string, unknown>) => ({
+            id: c.id,
+            canonical: c.canonicalDescription,
+            palette: c.palette,
+            referenceFilePath: c.referenceFilePath || `03_Visual_Bible/${String(c.id)}_REF.png`,
+          }))
+        ),
+        LOCATIONS_AND_PROPS_JSON: JSON.stringify(
+          (locationsAndProps || []).map((l: Record<string, unknown>) => ({
+            id: l.id,
+            kind: l.kind,
+            name: l.name,
+            canonical: l.canonicalDescription,
+            referenceFilePath: l.referenceFilePath || `03_Visual_Bible/${String(l.id)}_REF.png`,
+          }))
+        ),
+        SCENE_BEATS_JSON: JSON.stringify(scene.beats, null, 2),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -957,31 +908,6 @@ app.post('/api/studio/animation', async (req: Request, res: Response) => {
       sectionCounts[getSection(String(p?.sceneId || ''))] += 1;
     }
 
-    const systemInstruction = `You are a Motion Director for a 2D flat/editorial illustrated Hindi/Hinglish YouTube documentary channel.
-Your job is to pick the EXACT BEST ${targetCount} images (~${clampedPct}% of ${mainPrompts.length} total) to animate with Google Veo 3.1 Lite Image-to-Video (1080p), leaving the remaining static images for calm DaVinci Resolve camera motion (slow 100% -> 108% zoom / subtle pan) and clean overlays.
-
-Hybrid Section-Weighted Allocation (100% generic documentary retention strategy):
-- Overall video mix target: ~25%–40% animated I2V (default ~30%), ~50%–65% static 2D images + gentle zoom/pan, ~10%–15% data/callout overlays placed on static backgrounds.
-- HOOK (first scene / opening ~30–60s): target ~60% to 75% animated — stop the scroll, establish the central conflict/story, and signal high production quality immediately.
-- MIDDLE (body scenes): target ~20% to 35% animated (~65%–80% static with slow 100%->108% zoom/pan) — prioritize ONLY 2–3 high-impact emotional turning points, human reaction beats, or key visual metaphors. Leave fact/number/comparison/explanation frames static for maximum vocal and numeric clarity.
-- END (final scene / payoff & CTA ~45–90s): target ~40% to 50% animated — re-engage attention for the key takeaway, emotional payoff, and closing line.
-
-Selection Rules:
-1. Select EXACTLY ${targetCount} UNIQUE imageIds that already exist in the provided list. NEVER invent new imageIds.
-2. Follow the Hook / Middle / End section targets above as closely as the total budget (${targetCount}) allows.
-3. AVOID selecting static diagrams, comparison tables, dense text-overlay frames, or evidence cards—those animate far cleaner in DaVinci Resolve on top of static backgrounds.
-4. Set videoSection strictly to "hook", "middle", or "end" matching each image's scene.
-5. For every selected clip, YOU MUST decide the best Google Veo 3.1 Lite clip duration: strictly ONE of 4, 6, or 8 seconds (no other numbers!):
-   - Choose 4 sec for crisp transitions, quick emotional reactions, punchy hook accents, or short narration beats.
-   - Choose 6 sec for standard atmospheric scenes, subtle human actions, gentle camera push-ins, or mid-length beats.
-   - Choose 8 sec for major establishing/opening shots, key story turning points, breathing pauses, or closing payoff frames.
-   - Fill durationReason with one concise sentence explaining why 4s, 6s, or 8s fits that specific shot's pacing.
-6. For every selected clip, write a copy-ready, subtle Google Veo 3.1 Lite Image-to-Video prompt (klingPrompt):
-   - Explicitly preserve the exact 2D flat/editorial illustration style, dark clean linework, warm matte paper texture, and color palette—NEVER push toward photorealism or 3D CGI.
-   - Keep motion calm, natural, and documentary-grade (e.g., slow cinematic push-in, gentle lateral pan, soft blinking, subtle hand gesture, background movement, swaying light/shadows).
-   - NEVER ask Veo to generate on-screen Hindi text, numbers, subtitles, logos, background music, or lip-synced speech (voiceover comes separately, and any generated clip audio will be muted in DaVinci).
-   - Provide concise negativeMotion (e.g., "no photorealism, no 3D render, no face morphing, no warped hands, no extra limbs, no text, no rapid camera whip, no style drift, no spoken dialogue").`;
-
     const compactPrompts = mainPrompts.map((p: Record<string, unknown>) => ({
       imageId: p.imageId,
       sceneId: p.sceneId,
@@ -1005,18 +931,21 @@ Selection Rules:
         }))
       : [];
 
-    const prompt = `
-EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
-TARGET ANIMATED CLIPS: ${targetCount} out of ${mainPrompts.length} (${clampedPct}%)
-SECTION IMAGE COUNTS: hook=${sectionCounts.hook}, middle=${sectionCounts.middle}, end=${sectionCounts.end}
-
-SCENE CONTEXT:
-${JSON.stringify(sceneDigest, null, 2)}
-
-AVAILABLE STAGE 03 IMAGES:
-${JSON.stringify(compactPrompts, null, 2)}
-
-Choose the highest-retention ${targetCount} images following the Hook (60-75%), Middle (20-35%), and End (40-50%) hybrid mix, and produce their copy-ready Google Veo 3.1 Lite Image-to-Video prompts.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_03b_animation/step_01_animation_plan_and_prompts.md',
+      {
+        TARGET_COUNT: targetCount,
+        CLAMPED_PCT: clampedPct,
+        TOTAL_MAIN_PROMPTS: mainPrompts.length,
+        HOOK_COUNT: sectionCounts.hook,
+        MIDDLE_COUNT: sectionCounts.middle,
+        END_COUNT: sectionCounts.end,
+        EPISODE_TITLE: String(episode?.title || ''),
+        EPISODE_PILLAR: String(episode?.pillar || ''),
+        SCENE_DIGEST_JSON: JSON.stringify(sceneDigest, null, 2),
+        COMPACT_PROMPTS_JSON: JSON.stringify(compactPrompts, null, 2),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -1147,33 +1076,15 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
           .join(', ')
       : '';
 
-    const systemInstruction = `You are a Documentary Sound Designer & Music Supervisor for an India-first Hindi/Hinglish 2D YouTube channel.
-Voiceover (ElevenLabs V4) plays on Track A1 throughout the video. Background music goes on Track A2 and automatically ducks via DaVinci Resolve Fairlight sidechain compression whenever A1 speaks.
-
-Your task is 100% GENERIC — adapt to ANY topic (history, science, business, geopolitics, biography, tech, society, policy).
-For EVERY SINGLE sceneId in the input, decide:
-1. useMusic: "USE" | "MINIMAL" | "OFF"
-   - Use "USE" for hooks, emotional storytelling, human moments, mysteries, major reveals, climaxes, and warm endings (or whenever the scene notes explicitly imply music/mood).
-   - Use "MINIMAL" for light conceptual explanations or moderate comparisons needing subtle neutral pacing.
-   - Use "OFF" for dense data/numbers/evidence/accounting breakdowns or sharp silence beats where absolute vocal clarity hits harder.
-2. trackSlot: Reuse ONLY 2–3 cohesive instrumental track beds across the entire episode (e.g., "Track A — Warm Storytelling Bed", "Track B — Investigative Tension Pulse", "Track C — Reflective Outro") or "NONE" when OFF.
-3. musicPrompt: A concise, instrumental-only prompt (no vocals, no lyrics) usable in Suno, Google Lyria, or YouTube Audio Library search (include tempo, instruments, mood, e.g., "Minimal soft acoustic piano and warm felt pad, 76 BPM, subtle documentary underscore, no vocals, no drums"). Empty string "" when OFF.
-4. speakingDb: Exact level while ElevenLabs is speaking (e.g. "-25 dB", "-26 dB", "-28 dB", "-30 dB", or "Mute" when OFF).
-5. pauseDb: Exact level during natural breaths/pauses (e.g. "-16 dB", "-18 dB", "-20 dB", "-22 dB", or "Mute" when OFF).
-6. fadeSpec: Clean transition spec (e.g., "Fade in 1.0s · Out 1.5s" or "Hard cut silence").
-7. reason: Short scene-specific reason based strictly on THIS scene's mood, pacing, and data density.
-8. sfxHint: Subtle optional SFX/ambience idea (max 8 words, e.g., "soft city ambience" or "single subtle tick on reveal"), or "None".
-
-Also return:
-- overallAudioStrategy (1–2 clear sentences for the whole episode)
-- duckingPreset (speakingTargetDb, pauseTargetDb, sidechainThresholdDb e.g. "-30 dB", ratio e.g. "4:1", releaseMs e.g. 400).`;
-
-    const prompt = `
-EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
-VISUAL MIX SUMMARY (Stage 03): ${musicHintsFromStage03 || 'Not generated yet'}
-
-SCENES TO SCORE (return EXACTLY one cue per sceneId, in order):
-${JSON.stringify(sceneDigest, null, 2)}`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_04_production/step_02_music_and_ducking.md',
+      {
+        EPISODE_TITLE: String(episode?.title || ''),
+        EPISODE_PILLAR: String(episode?.pillar || ''),
+        VISUAL_MIX_SUMMARY: musicHintsFromStage03 || 'Not generated yet',
+        SCENE_DIGEST_JSON: JSON.stringify(sceneDigest, null, 2),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -1291,15 +1202,6 @@ app.post('/api/studio/production', async (req: Request, res: Response) => {
     const wpm = Number(config?.speakingWpm || 140);
     const fps = Number(config?.defaultFrameRate || 25);
 
-    const systemInstruction = `You are the Production Manager, Audio Director, and DaVinci Resolve Editor for a Hindi/Hinglish 2D YouTube documentary channel.
-Rules:
-- EVERY single imageId in the supplied imagePrompts list MUST appear EXACTLY ONCE in placementRows (unless marked reference-only). Do NOT invent new image IDs or omit any.
-- audioFilename MUST follow "<sceneId>_Narration.${audioExt}".
-- startAnchor and endAnchor MUST be exact verbatim phrases copied from the supplied beat narration text.
-- Provide practical, calm camera movements (push-in, pull-back, slow pan, parallax, static hold, chart build) and motivated transitions—no random constant whooshes.
-- Specify accurate editor-added overlays (text/number/unit/date/denominator/claimId) in overlays[] so zero text is baked into Midjourney art.
-- Do NOT write spoken narration scripts here—the app derives scene-wise TTS narration files deterministically straight from the locked master script.`;
-
     const compactPrompts = stage03.imagePrompts.map((p: Record<string, unknown>) => ({
       imageId: p.imageId,
       sceneId: p.sceneId,
@@ -1322,20 +1224,27 @@ Rules:
         : [],
     }));
 
-    const prompt = `
-EPISODE: ${String(episode?.title || '')}
-AUDIO ENGINE: ${String(config?.ttsEngine || 'sarvam')} | FORMAT: .${audioExt} | WPM: ${wpm} | FPS: ${fps}
-
-IMAGE PROMPTS TO PLACE (place EVERY SINGLE ONE in exact order):
-${JSON.stringify(compactPrompts, null, 2)}
-
-LOCKED SCENES & BEATS:
-${JSON.stringify(compactScenes, null, 2)}
-
-CLAIMS (for overlay citations):
-${JSON.stringify((stage01?.claims || []).map((c: Record<string, unknown>) => ({ id: c.id, unitDenominator: c.unitDenominator, period: c.periodDescribed })), null, 2)}
-
-Generate the complete Image Placement Sheet, Scene Audio Delivery notes (outside speech), Graphics/Overlay specs, DaVinci Resolve setup (1920x1080, ${fps} fps, 48 kHz, Rec.709), subtitle instructions, rights checklist, and audio conform instructions.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_04_production/step_01_placement_and_davinci.md',
+      {
+        AUDIO_EXT: audioExt,
+        TTS_ENGINE: String(config?.ttsEngine || 'sarvam'),
+        SPEAKING_WPM: wpm,
+        FPS: fps,
+        EPISODE_TITLE: String(episode?.title || ''),
+        COMPACT_PROMPTS_JSON: JSON.stringify(compactPrompts, null, 2),
+        COMPACT_SCENES_JSON: JSON.stringify(compactScenes, null, 2),
+        CLAIMS_CITATION_JSON: JSON.stringify(
+          (stage01?.claims || []).map((c: Record<string, unknown>) => ({
+            id: c.id,
+            unitDenominator: c.unitDenominator,
+            period: c.periodDescribed,
+          })),
+          null,
+          2
+        ),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -1472,24 +1381,23 @@ app.post('/api/studio/publishing', async (req: Request, res: Response) => {
       return;
     }
 
-    const systemInstruction = `You are a YouTube Packaging Strategist and Publishing Editor for an India-first Hindi/Hinglish 2D documentary channel.
-Rules:
-- Title states the honest question/tension/outcome. Thumbnail adds a complementary visual clue—never duplicate the exact sentence in both.
-- Provide at least 3 genuinely distinct thumbnail concepts with copy-ready 16:9 image prompts (no accurate Hindi text baked into image prompts—specify editor-added text separately) and text-safe areas.
-- Provide 6 distinct title options and mark exactly 1 recommended=true. Avoid unsupported "secret", "shocking", "exposed", "biggest", or guaranteed-outcome clickbait.
-- Never invent fake URLs, fake timestamps, or fake contact details. Mark chapters strictly provisional.
-- Include YouTube policy guardrails: July 2025 inauthentic-content check (original commentary + visual craft), stylized 2D synthetic-content disclosure note, Unlisted 24-hour ad-suitability upload check, and India-specific regulatory/defamation notes where relevant.`;
-
-    const prompt = `
-EPISODE: ${String(episode?.title || '')} | Pillar: ${String(episode?.pillar || '')}
-SERIES TAGS: ${JSON.stringify(config?.seriesTags || [])}
-POLICY FLAGS: Unlisted24h=${Boolean(config?.enforceUnlisted24hCheck)}, PublicSourceSheet=${Boolean(config?.enforcePublicSourceSheet)}, InauthenticRule=${Boolean(config?.enforceInauthenticContentRule)}
-STORY BLUEPRINT: ${JSON.stringify(stage01.storyBlueprint)}
-SOURCE REGISTER: ${JSON.stringify(stage01.sourceRegister || [])}
-SCENES: ${JSON.stringify(stage02.scenes.map((s: Record<string, unknown>) => ({ sceneId: s.sceneId, title: s.title })))}
-PROHIBITED CLAIMS: ${JSON.stringify(stage01.prohibitedClaims || [])}
-
-Create the complete Stage 05 YouTube Publishing & Packaging handoff.`;
+    const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
+      'stage_05_publishing/step_01_youtube_packaging.md',
+      {
+        EPISODE_TITLE: String(episode?.title || ''),
+        EPISODE_PILLAR: String(episode?.pillar || ''),
+        SERIES_TAGS_JSON: JSON.stringify(config?.seriesTags || []),
+        UNLISTED_24H: Boolean(config?.enforceUnlisted24hCheck),
+        PUBLIC_SOURCE_SHEET: Boolean(config?.enforcePublicSourceSheet),
+        INAUTHENTIC_RULE: Boolean(config?.enforceInauthenticContentRule),
+        STORY_BLUEPRINT_JSON: JSON.stringify(stage01.storyBlueprint),
+        SOURCE_REGISTER_JSON: JSON.stringify(stage01.sourceRegister || []),
+        SCENES_MINIMAL_JSON: JSON.stringify(
+          stage02.scenes.map((s: Record<string, unknown>) => ({ sceneId: s.sceneId, title: s.title }))
+        ),
+        PROHIBITED_CLAIMS_JSON: JSON.stringify(stage01.prohibitedClaims || []),
+      }
+    );
 
     const schema = {
       type: 'object',
@@ -1596,16 +1504,6 @@ app.post('/api/studio/audit', async (req: Request, res: Response) => {
       return;
     }
 
-    const systemInstruction = `You are an Independent Quality Director auditing a Hindi/Hinglish 2D documentary package.
-Be skeptical and evidence-driven. NEVER rubber-stamp PASS.
-Inspect:
-1. Do script passages overstate or go beyond approved claims, omit required qualifications, or sneak in prohibited claims?
-2. Is the Hindi/Hinglish narration natural, free of robotic AI filler, stage directions, or textbook tone?
-3. Are visual prompts free of text/logo/chart baking requests and faithful to story tone?
-4. Do thumbnail/title options match the actual payoff without sensationalized clickbait?
-5. Are legal/regulatory/SEBI/defamation/Survey-of-India/synthetic-content caveats handled honestly?
-Flag concrete issues with exact Gate, Severity (Critical/Major/Minor), Status (FAIL/NOT VERIFIABLE/PASS), and actionable remediation.`;
-
     const payload = {
       title: episode.title,
       pillar: episode.pillar,
@@ -1640,6 +1538,13 @@ Flag concrete issues with exact Gate, Severity (Critical/Major/Minor), Status (F
       deterministicChecks: deterministicSummary || [],
     };
 
+    const { systemInstruction, userPrompt: auditInput } = await loadStagePrompt(
+      'stage_06_audit/step_01_editorial_audit.md',
+      {
+        AUDIT_PAYLOAD_JSON: JSON.stringify(payload, null, 2),
+      }
+    );
+
     const schema = {
       type: 'object',
       properties: {
@@ -1668,7 +1573,7 @@ Flag concrete issues with exact Gate, Severity (Critical/Major/Minor), Status (F
 
     const data = await runStructuredJson<{ summary: string; findings: unknown[] }>({
       systemInstruction,
-      input: JSON.stringify(payload, null, 2),
+      input: auditInput,
       schema,
       thinkingLevel: 'medium',
     });
@@ -1970,6 +1875,24 @@ app.get('/api/kie/pricing', async (_req: Request, res: Response) => {
   });
 });
 
+// Live prompt renderer for Stage 03 Step 03 (Master Style Anchor Frame)
+app.post('/api/prompts/style-anchor', async (req: Request, res: Response) => {
+  try {
+    const sb = (req.body?.styleBible || {}) as Record<string, unknown>;
+    const prompt = await loadTemplatePrompt('stage_03_visuals/step_03_style_anchor_frame.md', {
+      LINE_AND_SHAPE: String(sb.lineAndShape || ''),
+      PALETTE: String(sb.palette || ''),
+      LIGHTING_AND_TEXTURE: String(sb.lightingAndTexture || ''),
+      CAMERA_GRAMMAR: String(sb.cameraGrammar || ''),
+      PROHIBITED_DRIFT: String(sb.prohibitedDrift || ''),
+    });
+    res.json({ prompt });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 app.post('/api/kie/tts', async (req: Request, res: Response) => {
   const apiKey = assertKieKey(res);
   if (!apiKey) return;
@@ -2119,7 +2042,9 @@ app.post('/api/kie/video', async (req: Request, res: Response) => {
       const dur = Math.max(4, Math.min(30, Math.round(Number(duration || presets?.museVideo?.duration || 6))));
       const promptWithRef =
         safeUrls.length > 0 && !cleanPrompt.includes('@Image1')
-          ? `Use @Image1 as the exact starting frame and preserve its 2D illustration style. ${cleanPrompt}`
+          ? await loadTemplatePrompt('stage_03b_animation/step_02_video_ref_frame_wrapper.md', {
+              RAW_PROMPT: cleanPrompt,
+            })
           : cleanPrompt;
       inputPayload = {
         prompt: promptWithRef,

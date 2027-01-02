@@ -10,7 +10,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ChannelConfig,
   Episode,
@@ -152,6 +152,33 @@ export function Stage03View({
   const episodeFolder = getEpisodeFolder(episode.episodeNumber);
   const imageExt = sanitizeExt(presets.image.output_format, 'png');
   const sceneOrderMap = resolveSceneOrderMap(episode);
+  const [liveStylePrompt, setLiveStylePrompt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!data?.styleBible) {
+      setLiveStylePrompt(null);
+      return;
+    }
+    if (tab !== 'style') return;
+    let cancelled = false;
+    void fetch('/api/prompts/style-anchor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ styleBible: data.styleBible }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { prompt?: string } | null) => {
+        if (!cancelled && json?.prompt) {
+          setLiveStylePrompt(json.prompt);
+        }
+      })
+      .catch(() => {
+        // Offline fallback uses local buildStyleAnchorPrompt
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, data?.styleBible]);
 
   const generateImageAsset = async (
     assetId: string,
@@ -1358,13 +1385,39 @@ export function Stage03View({
       )}
 
       {tab === 'style' && (() => {
-        const stylePrompt = buildStyleAnchorPrompt(data.styleBible);
+        const stylePrompt = liveStylePrompt || buildStyleAnchorPrompt(data.styleBible);
         const styleAsset = imageAssets[STYLE_REF_ID];
         const isGeneratingStyle = Boolean(inFlight[STYLE_REF_ID]);
         const styleSaveMeta: AssetSaveMeta = {
           episodeFolder,
           subFolder: '03_Visual_Bible',
           fileName: buildStyleRefFilename(imageExt),
+        };
+        const handleGenerateStyleAnchor = async () => {
+          let freshPrompt = stylePrompt;
+          try {
+            const resp = await fetch('/api/prompts/style-anchor', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ styleBible: data.styleBible }),
+            });
+            if (resp.ok) {
+              const json = (await resp.json()) as { prompt?: string };
+              if (json?.prompt) {
+                freshPrompt = json.prompt;
+                setLiveStylePrompt(json.prompt);
+              }
+            }
+          } catch {
+            // fallback to current prompt
+          }
+          await generateImageAsset(
+            STYLE_REF_ID,
+            freshPrompt,
+            [],
+            'Master Style Anchor (STYLE_REF)',
+            styleSaveMeta
+          );
         };
         return (
           <div className="space-y-5">
@@ -1414,15 +1467,7 @@ export function Stage03View({
                     <button
                       type="button"
                       disabled={isGeneratingStyle || Boolean(activeBatch)}
-                      onClick={() =>
-                        void generateImageAsset(
-                          STYLE_REF_ID,
-                          stylePrompt,
-                          [],
-                          'Master Style Anchor (STYLE_REF)',
-                          styleSaveMeta
-                        )
-                      }
+                      onClick={() => void handleGenerateStyleAnchor()}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
                       {isGeneratingStyle ? (
