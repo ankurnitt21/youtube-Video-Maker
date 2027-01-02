@@ -527,6 +527,44 @@ export interface ThumbnailConcept {
   negativePrompt: string;
 }
 
+export interface Stage05SeoMeta {
+  primaryKeywordHinglish: string;
+  secondaryKeywords: string[];
+  titleTruncationCheck: Array<{
+    title: string;
+    charCount: number;
+    mobileSafe: boolean;
+    scriptType: 'hinglish' | 'english' | 'devanagari' | 'dual_pipe';
+  }>;
+  abTestPacks: Array<{
+    packLabel: 'A' | 'B' | 'C';
+    hypothesis: string;
+    title: string;
+    thumbnailConceptId: string;
+  }>;
+  descriptionFirst150Chars: string;
+  hashtags: string[];
+  subtitleTermsToVerify: string[];
+  englishTranslatedTitle: string;
+  englishTranslatedDescription: string;
+  hypeEligibleNote: string;
+  podcastPlaylistNote: string;
+  uploadTimingNote: string;
+}
+
+export interface Stage05CrossPlatformPack {
+  instagramReelHook: string;
+  instagramTrialReelHooks: string[];
+  instagramCaption: string;
+  instagramHashtags: string[];
+  instagramCarouselSlides: string[];
+  instagramFunnelCta: string;
+  pinterestPinTitle: string;
+  pinterestPinDescription: string;
+  pinterestBoardName: string;
+  pinterestGraphicBadge: string;
+}
+
 export interface Stage05Data {
   generatedAt: string;
   sourceScriptVersion: string;
@@ -539,6 +577,9 @@ export interface Stage05Data {
   endScreenRecommendation: string;
   complianceNotes: string;
   publishingChecklist: Array<{ item: string; checked: boolean }>;
+  seoMeta?: Stage05SeoMeta;
+  crossPlatformPack?: Stage05CrossPlatformPack;
+  seoLintWarnings?: string[];
 }
 
 export interface AuditCheckResult {

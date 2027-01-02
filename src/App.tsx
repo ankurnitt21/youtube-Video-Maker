@@ -651,6 +651,7 @@ export default function App() {
         config: workspace.config,
         stage01: activeEpisode.stage01,
         stage02: activeEpisode.stage02,
+        musicPlan: activeEpisode.musicPlan,
       });
       updateActiveEpisode({ stage05 });
       setActiveView('stage05');

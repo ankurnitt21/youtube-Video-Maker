@@ -1,5 +1,9 @@
 import {
+  AlertTriangle,
   ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   HardDrive,
   Image as ImageIcon,
@@ -71,6 +75,8 @@ export function Stage05View({
   const [activeBatch, setActiveBatch] = useState<{ current: number; total: number } | null>(null);
   const cancelBatchRef = useRef(false);
   const [previewItem, setPreviewItem] = useState<PreviewMediaItem | null>(null);
+  const [crossTab, setCrossTab] = useState<'instagram' | 'pinterest'>('instagram');
+  const [showCrossPack, setShowCrossPack] = useState(true);
   const data = episode.stage05;
   const presets = resolveModelPresets(config);
   const imageAssets = episode.generatedAssets?.images || {};
@@ -271,28 +277,159 @@ export function Stage05View({
         </div>
       </div>
 
+      {/* SEO Lint Status */}
+      {(() => {
+        const warnings = data.seoLintWarnings || [];
+        const hasSeo = Boolean(data.seoMeta || data.crossPlatformPack || data.seoLintWarnings);
+        if (!hasSeo) return null;
+        return (
+          <section
+            className={`rounded-md border px-5 py-3.5 text-xs ${
+              warnings.length === 0
+                ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#115E59]'
+                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                {warnings.length === 0 ? (
+                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0" />
+                )}
+                <span>
+                  SEO Lint:{' '}
+                  {warnings.length === 0
+                    ? 'All checks passed'
+                    : `${warnings.length} warning${warnings.length === 1 ? '' : 's'} to review`}
+                </span>
+              </div>
+              {data.seoMeta?.primaryKeywordHinglish && (
+                <span className="font-mono text-[11px] bg-white border border-slate-200 text-slate-700 px-2 py-0.5 rounded">
+                  Primary: {data.seoMeta.primaryKeywordHinglish}
+                </span>
+              )}
+            </div>
+            {warnings.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {warnings.map((w, i) => (
+                  <span
+                    key={i}
+                    className="inline-block px-2 py-1 rounded bg-white border border-[#FCD34D] text-[11px] text-[#92400E]"
+                  >
+                    {w}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Title Options */}
       <section className="bg-white border border-slate-200 rounded-md overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">
-          Title Options
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">Title Options</h2>
+          {data.seoMeta?.secondaryKeywords && data.seoMeta.secondaryKeywords.length > 0 && (
+            <span className="text-[11px] text-slate-500">
+              Secondary: {data.seoMeta.secondaryKeywords.slice(0, 4).join(' · ')}
+            </span>
+          )}
         </div>
         <div className="divide-y divide-slate-100">
-          {data.titleOptions.map((t, i) => (
-            <div key={i} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div>
-                <div className="font-medium text-slate-900">
-                  {t.recommended && (
-                    <span className="text-[#0F766E] font-semibold mr-2">Recommended ·</span>
-                  )}
-                  {t.title}
+          {data.titleOptions.map((t, i) => {
+            const check = data.seoMeta?.titleTruncationCheck?.find((c) => c.title === t.title);
+            const charCount = check?.charCount ?? t.title.length;
+            const mobileSafe = check?.mobileSafe ?? charCount <= 60;
+            return (
+              <div key={i} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900 flex flex-wrap items-center gap-2">
+                    {t.recommended && (
+                      <span className="text-[#0F766E] font-semibold">Recommended ·</span>
+                    )}
+                    <span>{t.title}</span>
+                    {check?.scriptType && (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {check.scriptType}
+                      </span>
+                    )}
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded border tabular-nums ${
+                        charCount > 100
+                          ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                          : mobileSafe
+                            ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
+                            : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                      }`}
+                    >
+                      {charCount}/60 chars
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{t.angle}</div>
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">{t.angle}</div>
+                <CopyButton text={t.title} label="Copy" />
               </div>
-              <CopyButton text={t.title} label="Copy" />
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
+
+      {/* A/B Test & Compare Packs (A / B / C) */}
+      {data.seoMeta?.abTestPacks && data.seoMeta.abTestPacks.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Test &amp; Compare Packs (A / B / C)
+            </h2>
+            <span className="text-[11px] text-slate-500">
+              Optimizes for watch time per impression — not raw CTR
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {data.seoMeta.abTestPacks.map((pack) => {
+              const len = pack.title.length;
+              const isSafe = len <= 60;
+              return (
+                <div
+                  key={pack.packLabel}
+                  className="p-4 rounded-md border border-slate-200 bg-slate-50/50 space-y-2 text-xs flex flex-col"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[11px] font-semibold">
+                        Pack {pack.packLabel}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-[11px] text-[#1D4ED8] font-medium">
+                        {pack.thumbnailConceptId}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded border tabular-nums ${
+                        isSafe
+                          ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
+                          : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                      }`}
+                    >
+                      {len}/60 chars
+                    </span>
+                  </div>
+                  <div className="font-medium text-slate-900 leading-snug">{pack.title}</div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed flex-1">
+                    {pack.hypothesis}
+                  </p>
+                  <div className="pt-1">
+                    <CopyButton
+                      text={`Pack ${pack.packLabel}\nTitle: ${pack.title}\nThumbnail: ${pack.thumbnailConceptId}\nHypothesis: ${pack.hypothesis}`}
+                      label={`Copy Pack ${pack.packLabel}`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Thumbnails */}
       <section className="space-y-4">
@@ -536,19 +673,45 @@ export function Stage05View({
         </div>
       </section>
 
-      {/* Description, Chapters, Tags */}
+      {/* Description, Chapters, Tags, Hashtags & Pinned Comment */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-md p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">Description</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Description{' '}
+              <span className="font-mono text-[11px] font-normal text-slate-500 tabular-nums">
+                ({data.description.length}/5000 chars)
+              </span>
+            </h2>
             <CopyButton text={data.description} label="Copy description" />
           </div>
+
+          {data.seoMeta?.descriptionFirst150Chars && (
+            <div className="p-3 bg-[#EFF6FF] border border-[#BFDBFE] rounded space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#1D4ED8] text-[11px]">
+                  First 150-char Search Preview ({data.seoMeta.descriptionFirst150Chars.length}/150)
+                </span>
+                <CopyButton text={data.seoMeta.descriptionFirst150Chars} label="Copy hook" />
+              </div>
+              <p className="text-slate-800 leading-relaxed">
+                {data.seoMeta.descriptionFirst150Chars}
+              </p>
+            </div>
+          )}
+
           <div className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50 border border-slate-200 rounded p-3.5">
             {data.description}
           </div>
-          <div className="text-xs text-slate-700 pt-2">
-            <span className="font-semibold text-slate-900">Pinned comment:</span> {data.pinnedComment}
+
+          <div className="p-3.5 bg-slate-50/70 border border-slate-200 rounded space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900">Pinned Comment (First Comment)</span>
+              <CopyButton text={data.pinnedComment} label="Copy comment" />
+            </div>
+            <p className="text-slate-700 leading-relaxed">{data.pinnedComment}</p>
           </div>
+
           <div className="text-xs text-slate-600">
             <span className="font-medium text-slate-900">End screen:</span> {data.endScreenRecommendation}
           </div>
@@ -569,14 +732,272 @@ export function Stage05View({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-md p-5 space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Tags & Keywords</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Tags &amp; Keywords{' '}
+                <span
+                  className={`font-mono text-[11px] font-normal tabular-nums ${
+                    data.tagsAndKeywords.join(',').length > 500
+                      ? 'text-[#DC2626] font-semibold'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  ({data.tagsAndKeywords.join(',').length}/500 chars)
+                </span>
+              </h2>
               <CopyButton text={data.tagsAndKeywords.join(', ')} label="Copy tags" />
             </div>
             <p className="text-xs text-slate-700 leading-relaxed">{data.tagsAndKeywords.join(' · ')}</p>
           </div>
+
+          {data.seoMeta?.hashtags && data.seoMeta.hashtags.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-md p-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Hashtags ({data.seoMeta.hashtags.length}, target 3–5)
+                </h2>
+                <CopyButton text={data.seoMeta.hashtags.join(' ')} label="Copy hashtags" />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {data.seoMeta.hashtags.map((tag, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 font-mono text-xs text-[#1D4ED8]"
+                  >
+                    {tag.startsWith('#') ? tag : `#${tag}`}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* SRT Verification, Auto-Dubbing EN, Hype & Podcast */}
+      {data.seoMeta && (
+        <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
+          <h2 className="text-sm font-semibold text-slate-900">
+            SRT Terms to Verify, Auto-Dubbing (EN), Hype &amp; Podcast
+          </h2>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  SRT / Auto-Caption Terms to Verify ({data.seoMeta.subtitleTermsToVerify.length})
+                </span>
+                <CopyButton
+                  text={data.seoMeta.subtitleTermsToVerify.join(', ')}
+                  label="Copy terms"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {data.seoMeta.subtitleTermsToVerify.map((term, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-[11px] text-slate-800"
+                  >
+                    {term}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">Auto-Dubbing English Metadata</span>
+                <CopyButton
+                  text={`${data.seoMeta.englishTranslatedTitle}\n\n${data.seoMeta.englishTranslatedDescription}`}
+                  label="Copy EN"
+                />
+              </div>
+              <div className="font-medium text-slate-900">{data.seoMeta.englishTranslatedTitle}</div>
+              <p className="text-slate-600 leading-relaxed">
+                {data.seoMeta.englishTranslatedDescription}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-md border border-slate-200 bg-white space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500">YouTube Hype Eligibility</div>
+              <p className="text-slate-700 leading-relaxed">{data.seoMeta.hypeEligibleNote}</p>
+            </div>
+            <div className="p-3 rounded-md border border-slate-200 bg-white space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500">Podcast Playlist &amp; Cover</div>
+              <p className="text-slate-700 leading-relaxed">{data.seoMeta.podcastPlaylistNote}</p>
+            </div>
+            <div className="p-3 rounded-md border border-slate-200 bg-white space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500">Upload Timing (IST)</div>
+              <p className="text-slate-700 leading-relaxed">{data.seoMeta.uploadTimingNote}</p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Instagram & Pinterest Repurposing Pack */}
+      {data.crossPlatformPack && (
+        <section className="bg-white border border-slate-200 rounded-md overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setShowCrossPack((v) => !v)}
+              className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 cursor-pointer"
+            >
+              <span>Instagram &amp; Pinterest Repurposing Pack</span>
+              {showCrossPack ? (
+                <ChevronUp className="w-4 h-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500" />
+              )}
+            </button>
+
+            {showCrossPack && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setCrossTab('instagram')}
+                  className={`px-3 py-1 text-xs font-medium rounded cursor-pointer ${
+                    crossTab === 'instagram'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Instagram (Reel + Carousel)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCrossTab('pinterest')}
+                  className={`px-3 py-1 text-xs font-medium rounded cursor-pointer ${
+                    crossTab === 'pinterest'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Pinterest (2:3 Pin)
+                </button>
+              </div>
+            )}
+          </div>
+
+          {showCrossPack && crossTab === 'instagram' && (
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Reel Hook (≤60s · DM-Share Angle)</span>
+                    <CopyButton text={data.crossPlatformPack.instagramReelHook} label="Copy" />
+                  </div>
+                  <p className="text-slate-800 leading-relaxed">
+                    {data.crossPlatformPack.instagramReelHook}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">3 Trial Reel Hooks (A/B Test)</span>
+                    <CopyButton
+                      text={data.crossPlatformPack.instagramTrialReelHooks.join('\n')}
+                      label="Copy all"
+                    />
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-1 text-slate-700">
+                    {data.crossPlatformPack.instagramTrialReelHooks.map((h, i) => (
+                      <li key={i}>{h}</li>
+                    ))}
+                  </ol>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-md border border-slate-200 bg-white space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    Instagram Caption (No Raw URLs ·{' '}
+                    {data.crossPlatformPack.instagramHashtags.length} hashtags)
+                  </span>
+                  <CopyButton
+                    text={`${data.crossPlatformPack.instagramCaption}\n\n${data.crossPlatformPack.instagramHashtags.join(' ')}`}
+                    label="Copy caption"
+                  />
+                </div>
+                <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {data.crossPlatformPack.instagramCaption}
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {data.crossPlatformPack.instagramHashtags.map((tag, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] text-[#1D4ED8]"
+                    >
+                      {tag.startsWith('#') ? tag : `#${tag}`}
+                    </span>
+                  ))}
+                </div>
+                <div className="text-[11px] text-slate-600 pt-1">
+                  <strong className="text-slate-800">Funnel CTA:</strong>{' '}
+                  {data.crossPlatformPack.instagramFunnelCta}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    Carousel Outline ({data.crossPlatformPack.instagramCarouselSlides.length} slides)
+                  </span>
+                  <CopyButton
+                    text={data.crossPlatformPack.instagramCarouselSlides
+                      .map((s, i) => `Slide ${i + 1}: ${s}`)
+                      .join('\n')}
+                    label="Copy slides"
+                  />
+                </div>
+                <ol className="list-decimal pl-5 space-y-1 text-slate-700 leading-relaxed">
+                  {data.crossPlatformPack.instagramCarouselSlides.map((slide, i) => (
+                    <li key={i}>{slide}</li>
+                  ))}
+                </ol>
+              </div>
+            </div>
+          )}
+
+          {showCrossPack && crossTab === 'pinterest' && (
+            <div className="p-5 space-y-3 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Pin Title (2:3 · 1000×1500px)</span>
+                    <CopyButton text={data.crossPlatformPack.pinterestPinTitle} label="Copy" />
+                  </div>
+                  <div className="font-medium text-slate-900">
+                    {data.crossPlatformPack.pinterestPinTitle}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/50 space-y-1.5">
+                  <span className="font-semibold text-slate-900 block">Board &amp; Video Badge</span>
+                  <div className="text-slate-700">
+                    Board: <strong className="text-slate-900">{data.crossPlatformPack.pinterestBoardName}</strong>
+                  </div>
+                  <div>
+                    <span className="inline-block px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] font-semibold">
+                      {data.crossPlatformPack.pinterestGraphicBadge}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-md border border-slate-200 bg-white space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    Pin Description ({data.crossPlatformPack.pinterestPinDescription.length} chars)
+                  </span>
+                  <CopyButton text={data.crossPlatformPack.pinterestPinDescription} label="Copy" />
+                </div>
+                <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {data.crossPlatformPack.pinterestPinDescription}
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Compliance & Upload Checklist */}
       <section className="bg-white border border-slate-200 rounded-md p-5 space-y-3">

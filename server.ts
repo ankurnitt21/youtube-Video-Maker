@@ -1523,31 +1523,216 @@ app.post('/api/studio/production', async (req: Request, res: Response) => {
   }
 });
 
-// STAGE 05: YouTube Publishing & Packaging
+const SEO_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'by', 'is', 'are', 'was', 'be',
+  'and', 'or', 'vs', 'with', 'from', 'how', 'why', 'what', 'when', 'who', 'this', 'that',
+  'ki', 'ka', 'ke', 'ko', 'se', 'me', 'mein', 'ne', 'pe', 'par', 'hi', 'bhi', 'hai', 'hain',
+  'aur', 'ya', 'ek', 'ye', 'yeh', 'wo', 'woh', 'kya', 'kaise', 'kyon', 'kyun',
+  'की', 'का', 'के', 'को', 'से', 'में', 'ने', 'पे', 'पर', 'ही', 'भी', 'है', 'हैं', 'और', 'या', 'एक',
+]);
+
+function extractMeaningfulWords(text: string): Set<string> {
+  const cleaned = String(text || '')
+    .toLowerCase()
+    .replace(/[|:,.;!?'"()[\]{}/\\—–-]+/g, ' ')
+    .trim();
+  if (!cleaned) return new Set();
+  const words = cleaned
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !SEO_STOP_WORDS.has(w));
+  return new Set(words);
+}
+
+function computeStage05SeoLint(data: Record<string, unknown>): string[] {
+  const warnings: string[] = [];
+
+  const titleOptions = Array.isArray(data.titleOptions)
+    ? (data.titleOptions as Array<Record<string, unknown>>)
+    : [];
+  const thumbnailConcepts = Array.isArray(data.thumbnailConcepts)
+    ? (data.thumbnailConcepts as Array<Record<string, unknown>>)
+    : [];
+  const thumbById = new Map<string, Record<string, unknown>>();
+  for (const th of thumbnailConcepts) {
+    if (th?.id) thumbById.set(String(th.id), th);
+  }
+
+  // 1. Title length checks (>100 hard error, >60 mobile truncation warning)
+  for (const t of titleOptions) {
+    const title = String(t?.title || '');
+    const len = title.length;
+    if (len > 100) {
+      warnings.push(`Title exceeds 100-char YouTube limit (${len} chars): "${title.slice(0, 50)}..."`);
+    } else if (len > 60) {
+      warnings.push(`Title may truncate on mobile (${len}/60 chars): "${title}"`);
+    }
+  }
+
+  // 2. Thumbnail editorAddedText word count (>4 words)
+  for (const th of thumbnailConcepts) {
+    const txt = String(th?.editorAddedText || '').trim();
+    const wc = txt ? txt.split(/\s+/).filter(Boolean).length : 0;
+    if (wc > 4) {
+      warnings.push(`Thumbnail ${String(th?.id || '')} text exceeds 4 words (${wc} words): "${txt}"`);
+    }
+  }
+
+  const seoMeta = (data.seoMeta || {}) as Record<string, unknown>;
+  const abTestPacks = Array.isArray(seoMeta.abTestPacks)
+    ? (seoMeta.abTestPacks as Array<Record<string, unknown>>)
+    : [];
+
+  // 3. A/B test pack title vs paired thumbnail word overlap (>1 meaningful word)
+  for (const pack of abTestPacks) {
+    const thId = String(pack?.thumbnailConceptId || '');
+    const thumb = thumbById.get(thId);
+    if (!thumb) continue;
+    const titleWords = extractMeaningfulWords(String(pack?.title || ''));
+    const thumbWords = extractMeaningfulWords(String(thumb?.editorAddedText || ''));
+    const overlap = [...titleWords].filter((w) => thumbWords.has(w));
+    if (overlap.length > 1) {
+      warnings.push(
+        `A/B Pack ${String(pack?.packLabel || '')} overlaps ${overlap.length} meaningful words with ${thId} ("${overlap.join(', ')}")`
+      );
+    }
+  }
+
+  // 4. Description must include 00:00 and >=3 chapters
+  const description = String(data.description || '');
+  const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+  if (!description.includes('00:00')) {
+    warnings.push('Description is missing the mandatory starting timestamp "00:00".');
+  }
+  if (chapters.length < 3) {
+    warnings.push(`Only ${chapters.length} chapter(s) found — YouTube requires at least 3 chapters.`);
+  }
+
+  // 5. Hashtags (YouTube 3-5, Instagram <=5)
+  const ytHashtags = Array.isArray(seoMeta.hashtags) ? seoMeta.hashtags : [];
+  if (ytHashtags.length < 3 || ytHashtags.length > 5) {
+    warnings.push(`YouTube hashtags count is ${ytHashtags.length} (recommended strictly 3–5).`);
+  }
+
+  const cross = (data.crossPlatformPack || {}) as Record<string, unknown>;
+  const igHashtags = Array.isArray(cross.instagramHashtags) ? cross.instagramHashtags : [];
+  if (igHashtags.length > 5) {
+    warnings.push(`Instagram hashtags count is ${igHashtags.length} (exceeds 5-hashtag limit).`);
+  }
+
+  // 6. Instagram caption must not contain raw URLs
+  const igCaption = String(cross.instagramCaption || '');
+  if (/https?:\/\/|youtu\.be/i.test(igCaption)) {
+    warnings.push('Instagram caption contains a raw URL — move links to bio/Story sticker/DM.');
+  }
+
+  // 7. Tags total length <= 500 chars
+  const tags = Array.isArray(data.tagsAndKeywords)
+    ? data.tagsAndKeywords.map((t) => String(t || ''))
+    : [];
+  const tagsLen = tags.join(',').length;
+  if (tagsLen > 500) {
+    warnings.push(`Tags total length is ${tagsLen} chars (exceeds YouTube 500-char limit).`);
+  }
+
+  return warnings;
+}
+
+// STAGE 05: YouTube Publishing, SEO & Cross-Platform Packager
 app.post('/api/studio/publishing', async (req: Request, res: Response) => {
   if (!assertApiKey(res)) return;
   try {
-    const { episode, config, stage01, stage02 } = req.body ?? {};
+    const { episode, config, stage01, stage02, musicPlan } = req.body ?? {};
     if (!stage02?.scenes || !stage01?.storyBlueprint) {
       res.status(400).json({ error: 'Stage 01 and Stage 02 are required before generating publishing assets.' });
       return;
     }
+
+    const activeMusic = musicPlan || episode?.musicPlan;
+    const wpm = Math.max(80, Math.min(240, Number(config?.speakingWpm || 140)));
+    const scenes = Array.isArray(stage02.scenes) ? stage02.scenes : [];
+    const totalWords = scenes.reduce((sum: number, s: Record<string, unknown>) => {
+      const beats = Array.isArray(s.beats) ? s.beats : [];
+      return (
+        sum +
+        beats.reduce((bSum: number, b: Record<string, unknown>) => {
+          const words = String(b.narration || '').trim().split(/\s+/).filter(Boolean).length;
+          return bSum + words;
+        }, 0)
+      );
+    }, 0);
+    const estRuntimeMin = Math.max(1, Math.round(totalWords / wpm));
+
+    const firstSceneBeats = Array.isArray(scenes[0]?.beats) ? scenes[0].beats : [];
+    const scene01First30sHook = firstSceneBeats
+      .map((b: Record<string, unknown>) => String(b.narration || ''))
+      .join(' ')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 80)
+      .join(' ');
+
+    const scenesFullSummary = scenes.map((s: Record<string, unknown>) => {
+      const beats = Array.isArray(s.beats) ? s.beats : [];
+      const narrationExcerpt = beats
+        .map((b: Record<string, unknown>) => `${String(b.beatId || '')}: ${String(b.narration || '').slice(0, 180)}`)
+        .join(' | ')
+        .slice(0, 750);
+      const wordCount = beats.reduce(
+        (sum: number, b: Record<string, unknown>) =>
+          sum + String(b.narration || '').trim().split(/\s+/).filter(Boolean).length,
+        0
+      );
+      return {
+        sceneId: String(s.sceneId || ''),
+        title: String(s.title || ''),
+        storytellingMode: String(s.storytellingMode || ''),
+        estSeconds: Math.round((wordCount / wpm) * 60),
+        beatSummaries: narrationExcerpt,
+      };
+    });
+
+    const keyEntitiesClaims = (stage01.claims || []).slice(0, 40).map((c: Record<string, unknown>) => ({
+      id: c.id,
+      status: c.status,
+      proposition: String(c.proposition || '').slice(0, 180),
+      entityScope: c.entityScope,
+      periodDescribed: c.periodDescribed,
+    }));
+
+    const activeMusicCues = Array.isArray(activeMusic?.cues)
+      ? activeMusic.cues.filter((c: Record<string, unknown>) => c?.useMusic && c.useMusic !== 'OFF')
+      : [];
+    const allHaveYtAudioLib =
+      activeMusicCues.length > 0 &&
+      activeMusicCues.every((c: Record<string, unknown>) => Boolean(c?.youtubeAudioLibrary));
+    const musicHypeEligibility = activeMusic
+      ? activeMusicCues.length === 0
+        ? 'No active BGM tracks (voiceover-only) — eligible for YouTube Hype if zero copyright claims.'
+        : allHaveYtAudioLib
+          ? `Uses ${activeMusicCues.length} active cue(s) mapped to YouTube Audio Library filters (${activeMusic.sourceEngine}) — verify "Attribution not required" / no Content ID claims for Hype eligibility (first 7 days).`
+          : `Music plan present (${activeMusic.sourceEngine}, ${activeMusicCues.length} active cues) — confirm every track is claim-free YouTube Audio Library before relying on Hype.`
+      : 'Music plan not generated yet — verify final music is claim-free YouTube Audio Library for YouTube Hype eligibility (first 7 days).';
 
     const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
       'stage_05_publishing/step_01_youtube_packaging.md',
       {
         EPISODE_TITLE: String(episode?.title || ''),
         EPISODE_PILLAR: String(episode?.pillar || ''),
+        TARGET_AUDIENCE: String(
+          episode?.targetAudienceProblem || config?.audience || 'Middle-class Indian viewers'
+        ),
         SERIES_TAGS_JSON: JSON.stringify(config?.seriesTags || []),
+        ESTIMATED_RUNTIME_MIN: estRuntimeMin,
+        MUSIC_HYPE_ELIGIBILITY: musicHypeEligibility,
         UNLISTED_24H: Boolean(config?.enforceUnlisted24hCheck),
         PUBLIC_SOURCE_SHEET: Boolean(config?.enforcePublicSourceSheet),
         INAUTHENTIC_RULE: Boolean(config?.enforceInauthenticContentRule),
         STORY_BLUEPRINT_JSON: JSON.stringify(stage01.storyBlueprint),
         SOURCE_REGISTER_JSON: JSON.stringify(stage01.sourceRegister || []),
-        SCENES_MINIMAL_JSON: JSON.stringify(
-          stage02.scenes.map((s: Record<string, unknown>) => ({ sceneId: s.sceneId, title: s.title }))
-        ),
+        KEY_ENTITIES_CLAIMS_JSON: JSON.stringify(keyEntitiesClaims),
         PROHIBITED_CLAIMS_JSON: JSON.stringify(stage01.prohibitedClaims || []),
+        SCENE01_FIRST30S_HOOK: scene01First30sHook,
+        SCENES_FULL_SUMMARY_JSON: JSON.stringify(scenesFullSummary, null, 2),
       }
     );
 
@@ -1620,11 +1805,104 @@ app.post('/api/studio/publishing', async (req: Request, res: Response) => {
             required: ['item', 'checked'],
           },
         },
+        seoMeta: {
+          type: 'object',
+          properties: {
+            primaryKeywordHinglish: { type: 'string' },
+            secondaryKeywords: { type: 'array', items: { type: 'string' } },
+            titleTruncationCheck: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  charCount: { type: 'number' },
+                  mobileSafe: { type: 'boolean' },
+                  scriptType: {
+                    type: 'string',
+                    enum: ['hinglish', 'english', 'devanagari', 'dual_pipe'],
+                  },
+                },
+                required: ['title', 'charCount', 'mobileSafe', 'scriptType'],
+              },
+            },
+            abTestPacks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  packLabel: { type: 'string', enum: ['A', 'B', 'C'] },
+                  hypothesis: { type: 'string' },
+                  title: { type: 'string' },
+                  thumbnailConceptId: { type: 'string' },
+                },
+                required: ['packLabel', 'hypothesis', 'title', 'thumbnailConceptId'],
+              },
+            },
+            descriptionFirst150Chars: { type: 'string' },
+            hashtags: { type: 'array', items: { type: 'string' } },
+            subtitleTermsToVerify: { type: 'array', items: { type: 'string' } },
+            englishTranslatedTitle: { type: 'string' },
+            englishTranslatedDescription: { type: 'string' },
+            hypeEligibleNote: { type: 'string' },
+            podcastPlaylistNote: { type: 'string' },
+            uploadTimingNote: { type: 'string' },
+          },
+          required: [
+            'primaryKeywordHinglish',
+            'secondaryKeywords',
+            'titleTruncationCheck',
+            'abTestPacks',
+            'descriptionFirst150Chars',
+            'hashtags',
+            'subtitleTermsToVerify',
+            'englishTranslatedTitle',
+            'englishTranslatedDescription',
+            'hypeEligibleNote',
+            'podcastPlaylistNote',
+            'uploadTimingNote',
+          ],
+        },
+        crossPlatformPack: {
+          type: 'object',
+          properties: {
+            instagramReelHook: { type: 'string' },
+            instagramTrialReelHooks: { type: 'array', items: { type: 'string' } },
+            instagramCaption: { type: 'string' },
+            instagramHashtags: { type: 'array', items: { type: 'string' } },
+            instagramCarouselSlides: { type: 'array', items: { type: 'string' } },
+            instagramFunnelCta: { type: 'string' },
+            pinterestPinTitle: { type: 'string' },
+            pinterestPinDescription: { type: 'string' },
+            pinterestBoardName: { type: 'string' },
+            pinterestGraphicBadge: { type: 'string' },
+          },
+          required: [
+            'instagramReelHook',
+            'instagramTrialReelHooks',
+            'instagramCaption',
+            'instagramHashtags',
+            'instagramCarouselSlides',
+            'instagramFunnelCta',
+            'pinterestPinTitle',
+            'pinterestPinDescription',
+            'pinterestBoardName',
+            'pinterestGraphicBadge',
+          ],
+        },
       },
       required: [
-        'thumbnailConcepts', 'titleOptions', 'description', 'chapters',
-        'tagsAndKeywords', 'pinnedComment', 'endScreenRecommendation',
-        'complianceNotes', 'publishingChecklist',
+        'thumbnailConcepts',
+        'titleOptions',
+        'description',
+        'chapters',
+        'tagsAndKeywords',
+        'pinnedComment',
+        'endScreenRecommendation',
+        'complianceNotes',
+        'publishingChecklist',
+        'seoMeta',
+        'crossPlatformPack',
       ],
     };
 
@@ -1632,11 +1910,41 @@ app.post('/api/studio/publishing', async (req: Request, res: Response) => {
       systemInstruction,
       input: prompt,
       schema,
-      thinkingLevel: 'low',
+      thinkingLevel: 'medium',
     });
 
-    res.json({
+    // Recompute exact title charCount & mobileSafe deterministically
+    const rawSeoMeta = (data.seoMeta || {}) as Record<string, unknown>;
+    const rawChecks = Array.isArray(rawSeoMeta.titleTruncationCheck)
+      ? (rawSeoMeta.titleTruncationCheck as Array<Record<string, unknown>>)
+      : [];
+    const normalizedChecks = rawChecks.map((c) => {
+      const title = String(c?.title || '');
+      const charCount = title.length;
+      const st = String(c?.scriptType || 'hinglish');
+      const scriptType = ['hinglish', 'english', 'devanagari', 'dual_pipe'].includes(st)
+        ? st
+        : 'hinglish';
+      return {
+        title,
+        charCount,
+        mobileSafe: charCount <= 60,
+        scriptType,
+      };
+    });
+
+    const enrichedData: Record<string, unknown> = {
       ...data,
+      seoMeta: {
+        ...rawSeoMeta,
+        titleTruncationCheck: normalizedChecks,
+      },
+    };
+    const seoLintWarnings = computeStage05SeoLint(enrichedData);
+
+    res.json({
+      ...enrichedData,
+      seoLintWarnings,
       sourceScriptVersion: String(stage02.scriptVersion || 'SCRIPT_v1.0_DRAFT'),
       generatedAt: new Date().toISOString(),
     });
