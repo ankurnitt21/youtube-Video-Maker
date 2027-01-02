@@ -38,6 +38,7 @@ Factual & Format Rules:
 - Opening hook (S01_B01) must establish a truthful contradiction, loss, surprise, or direct question immediately — zero greetings or intros.
 - Include a Pronunciation Dictionary tailored for {{TTS_ENGINE}}.
 
+- - ENDING & SERIES BRIDGE (NO-OUTRO RULE): Never start the final beat with a dry disclaimer list or wind-down phrases ("aakhir mein", "nichod kya hai", "ummeed hai pasand aaya"). Briefly state any data limit in one natural line, tie back to the opening question, then close with an open curiosity question about a related money/business system framed as a series promise ("aane wale episodes mein...") — do NOT promise a specific topic as "next video / agli video" unless it is explicitly confirmed in episode constraints. Put comment questions in Stage 05 Pinned Comment, not spoken outro.
 ## User Prompt
 
 EPISODE: {{EPISODE_TITLE}} | Pillar: {{EPISODE_PILLAR}}

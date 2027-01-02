@@ -27,7 +27,7 @@ You judge a Hindi/Hinglish faceless 2D documentary script as an impatient Indian
 - `thread`: the recurring illustrative character, family, or object stays visibly active in middle scenes.
 - `no_filler`: no repetition, recap, or beat that could be cut without losing meaning or flow.
 - `spoken_language`: short, natural spoken Hindi/Hinglish sentences; zero unexplained jargon, formulas, or decimal percentages when `ENFORCE_EVERYDAY_HINGLISH` is true.
-- `callback`: ending ties back to the opening question or leaves a genuine next-episode series curiosity question.
+- `callback`: the final beat avoids dry disclaimer lists or wind-down phrases, ties back to the opening question, and ends with a series-level curiosity bridge ("aane wale episodes mein...") without locking an unconfirmed topic as "next video / agli video".
 - `single_cta`: exactly one clear next action matching this video.
 
 ## User Prompt

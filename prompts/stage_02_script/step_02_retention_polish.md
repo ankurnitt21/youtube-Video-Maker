@@ -22,6 +22,7 @@ WHAT TO IMPROVE (Target creative balance: ~60% narrative/visual storytelling, ~2
 7. PURE SPOKEN TEXT: Zero brackets, stage directions, URLs, or cues inside beat narration.
 8. Output concise bullet notes in "retentionPassNotes" explaining what was improved in each scene.
 
+- - ENDING & SERIES BRIDGE (NO-OUTRO RULE): Never start the final beat with a dry disclaimer list or wind-down phrases ("aakhir mein", "nichod kya hai", "ummeed hai pasand aaya"). Briefly state any data limit in one natural line, tie back to the opening question, then close with an open curiosity question about a related money/business system framed as a series promise ("aane wale episodes mein...") — do NOT promise a specific topic as "next video / agli video" unless it is explicitly confirmed in episode constraints. Put comment questions in Stage 05 Pinned Comment, not spoken outro.
 ## User Prompt
 
 EPISODE: {{EPISODE_TITLE}}
