@@ -886,9 +886,9 @@ export function Stage04View({
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-md p-5 flex flex-col md:flex-row md:items-start justify-between gap-4">
             <div className="space-y-1.5 text-xs">
-              <div className="flex flex-wrap items-center gap-x-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="font-semibold text-slate-900">
-                  AI Scene Music &amp; Automatic Ducking Under Voiceover (DaVinci Fairlight)
+                  AI Scene Music, YouTube Audio Library &amp; Action-Synced SFX (DaVinci Fairlight)
                 </span>
                 <span className="text-slate-300">·</span>
                 <span
@@ -897,6 +897,10 @@ export function Stage04View({
                   }`}
                 >
                   {aiMusicPlan ? 'AI-Generated' : 'Quick Estimate (Click Generate for AI)'}
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 font-mono text-[11px] text-slate-800 font-medium">
+                  Target Export: {aiMusicPlan?.targetExportLufs || '-14 LUFS integrated'}
                 </span>
                 {musicIsStale && (
                   <>
@@ -913,7 +917,7 @@ export function Stage04View({
                 </p>
               ) : null}
               <p className="text-slate-600 leading-relaxed max-w-3xl">
-                DaVinci Fairlight (one-time setup): set <strong>A1 (Narration)</strong> Dynamics → Compressor → <strong>Send</strong>, then set <strong>A2 (Music)</strong> Dynamics → Compressor → <strong>Listen</strong> (Threshold <span className="font-mono">{aiMusicPlan?.duckingPreset?.sidechainThresholdDb || '-30 dB'}</span>, Ratio <span className="font-mono">{aiMusicPlan?.duckingPreset?.ratio || '4:1'}</span>, Release <span className="font-mono">{aiMusicPlan?.duckingPreset?.releaseMs || 400} ms</span>). Music drops automatically to the speaking dB whenever voiceover speaks and rises gently in pauses.
+                DaVinci Fairlight (one-time setup): set <strong>A1 (Narration)</strong> Dynamics → Compressor → <strong>Send</strong>, then set <strong>A2 (Music)</strong> Dynamics → Compressor → <strong>Listen</strong> (Threshold <span className="font-mono">{aiMusicPlan?.duckingPreset?.sidechainThresholdDb || '-30 dB'}</span>, Ratio <span className="font-mono">{aiMusicPlan?.duckingPreset?.ratio || '4:1'}</span>, Release <span className="font-mono">{aiMusicPlan?.duckingPreset?.releaseMs || 400} ms</span>). Target Export: <span className="font-mono font-medium text-slate-800">{aiMusicPlan?.targetExportLufs || '-14 LUFS integrated'}</span>. Track A3 carries subtle action-synced SFX only on animated shots, transitions, and key data reveals.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -933,81 +937,179 @@ export function Stage04View({
                 </span>
               </button>
               <CopyButton
-                text={musicPlan
-                  .map(
-                    (m) =>
-                      `${m.sceneId} — ${m.sceneTitle} | ${m.useMusic} | ${m.moodLabel} (${m.trackSlot}) | Speaking: ${m.speakingDb} | Pause: ${m.pauseDb} | ${m.fadeSpec} | Why: ${m.reason}${m.musicPrompt ? ` | Music Prompt: ${m.musicPrompt}` : ''}${m.sfxHint ? ` | SFX: ${m.sfxHint}` : ''}`
-                  )
-                  .join('\n')}
+                text={[
+                  `Target Export: ${aiMusicPlan?.targetExportLufs || '-14 LUFS integrated'} | Ducking: Threshold ${aiMusicPlan?.duckingPreset?.sidechainThresholdDb || '-30 dB'}, Ratio ${aiMusicPlan?.duckingPreset?.ratio || '4:1'}, Release ${aiMusicPlan?.duckingPreset?.releaseMs || 400} ms`,
+                  ...musicPlan.map((m) => {
+                    const yt = m.youtubeAudioLibrary
+                      ? ` | YT Audio Lib: ${[m.youtubeAudioLibrary.genre, m.youtubeAudioLibrary.mood, m.youtubeAudioLibrary.instruments, m.youtubeAudioLibrary.searchKeywords].filter(Boolean).join(' · ')} (${m.youtubeAudioLibrary.licenseNote})`
+                      : '';
+                    const silence = m.silenceWindow ? ` | Silence Dip: ${m.silenceWindow}` : '';
+                    const sfxList =
+                      m.sfxCues && m.sfxCues.length > 0
+                        ? ` | SFX Cues: ${m.sfxCues
+                            .map(
+                              (c) =>
+                                `[${c.beatId}${c.imageId ? `/${c.imageId}` : ''} · ${c.trigger}] ${c.soundName} (kw: ${c.ytAudioLibKeyword}, ${c.levelDb}) — ${c.timingNote}`
+                            )
+                            .join('; ')}`
+                        : m.sfxHint
+                          ? ` | SFX: ${m.sfxHint}`
+                          : '';
+                    return `${m.sceneId} — ${m.sceneTitle} | ${m.useMusic} | ${m.moodLabel} (${m.trackSlot}) | Speaking: ${m.speakingDb} | Pause: ${m.pauseDb} | ${m.fadeSpec}${silence} | Why: ${m.reason}${yt}${m.musicPrompt ? ` | Music Prompt: ${m.musicPrompt}` : ''}${sfxList}`;
+                  }),
+                ].join('\n')}
                 label="Copy music sheet"
               />
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                    <th className="py-2.5 px-4">Scene</th>
-                    <th className="py-2.5 px-3">Use Music?</th>
-                    <th className="py-2.5 px-3">Mood / Track Slot &amp; Prompt</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">While Speaking</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">On Pause</th>
-                    <th className="py-2.5 px-3">Fade / Why</th>
-                    <th className="py-2.5 px-4">Optional SFX</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 align-top">
-                  {musicPlan.map((m) => (
-                    <tr key={m.sceneId} className="hover:bg-slate-50/50">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono font-medium text-[#1D4ED8]">{m.sceneId}</div>
-                        <div className="text-[11px] text-slate-500 max-w-[160px] truncate">{m.sceneTitle}</div>
-                      </td>
-                      <td className="py-3 px-3 font-mono font-semibold whitespace-nowrap">
+          <div className="space-y-3">
+            {musicPlan.map((m) => {
+              const yt = m.youtubeAudioLibrary;
+              const ytSummary = yt
+                ? [yt.genre, yt.mood, yt.instruments, yt.searchKeywords]
+                    .filter((part) => Boolean(part && part.trim()))
+                    .join(' · ')
+                : '';
+              const badgeClasses =
+                m.useMusic === 'USE'
+                  ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
+                  : m.useMusic === 'MINIMAL'
+                    ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                    : 'bg-slate-100 text-slate-500 border-slate-200';
+              const sfxCues = m.sfxCues || [];
+
+              return (
+                <div
+                  key={m.sceneId}
+                  className="bg-white border border-slate-200 rounded-md p-4 space-y-3 text-xs"
+                >
+                  {/* Scene Header & dB Strip */}
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-[#1D4ED8]">{m.sceneId}</span>
+                        <span className="font-semibold text-slate-900">{m.sceneTitle}</span>
                         <span
-                          className={
-                            m.useMusic === 'USE'
-                              ? 'text-[#0F766E]'
-                              : m.useMusic === 'MINIMAL'
-                                ? 'text-[#B45309]'
-                                : 'text-slate-400'
-                          }
+                          className={`inline-block px-2 py-0.5 font-mono text-[11px] font-semibold rounded border ${badgeClasses}`}
                         >
                           {m.useMusic}
                         </span>
-                      </td>
-                      <td className="py-3 px-3 min-w-[200px] space-y-1">
-                        <div className="font-medium text-slate-900">{m.moodLabel}</div>
-                        <div className="text-[11px] text-slate-500">{m.trackSlot}</div>
-                        {m.musicPrompt && (
-                          <div className="pt-0.5 space-y-1">
-                            <div className="text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded p-1.5 leading-snug">
-                              {m.musicPrompt}
-                            </div>
-                            <CopyButton text={m.musicPrompt} label="Copy prompt" />
-                          </div>
+                      </div>
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                        <span className="font-medium text-slate-700">{m.moodLabel}</span>
+                        <span className="text-slate-300">·</span>
+                        <span>{m.trackSlot}</span>
+                      </div>
+                      <p className="text-slate-600 leading-relaxed">{m.reason}</p>
+                    </div>
+
+                    <div className="flex flex-wrap md:flex-col md:items-end gap-1.5 shrink-0 font-mono text-[11px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-900">
+                          Speaking: <strong>{m.speakingDb}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700">
+                          Pause: <strong>{m.pauseDb}</strong>
+                        </span>
+                      </div>
+                      <div className="text-slate-500">{m.fadeSpec}</div>
+                      {m.silenceWindow && (
+                        <div className="px-2 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] font-sans font-medium">
+                          Silence dip: {m.silenceWindow}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* YouTube Audio Library Search Row */}
+                  {m.useMusic !== 'OFF' && yt && ytSummary && (
+                    <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-[11px] font-medium text-slate-700">
+                          YouTube Audio Library Search{' '}
+                          <span className="font-normal text-slate-400">
+                            (youtube.com/audiolibrary)
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-800 break-words">
+                          {ytSummary}
+                        </div>
+                        {yt.licenseNote && (
+                          <div className="text-[10px] text-slate-500">{yt.licenseNote}</div>
                         )}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                        {m.speakingDb}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {m.pauseDb}
-                      </td>
-                      <td className="py-3 px-3 text-slate-600 min-w-[200px]">
-                        <div className="text-[11px] text-slate-500">{m.fadeSpec}</div>
-                        <div>{m.reason}</div>
-                      </td>
-                      <td className="py-3 px-4 text-[11px] text-slate-600 min-w-[140px]">
-                        {m.sfxHint}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </div>
+                      <div className="shrink-0">
+                        <CopyButton text={yt.searchKeywords || ytSummary} label="Copy keywords" />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Optional Instrumental Prompt */}
+                  {m.musicPrompt && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-[11px] font-mono text-slate-600 leading-snug min-w-0">
+                        <span className="font-sans font-medium text-slate-500 mr-1.5">
+                          AI Bed Prompt:
+                        </span>
+                        {m.musicPrompt}
+                      </div>
+                      <div className="shrink-0">
+                        <CopyButton text={m.musicPrompt} label="Copy prompt" />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SFX / Foley Cues List */}
+                  <div className="pt-1 border-t border-slate-100 space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      SFX / Foley Cues (Track A3)
+                    </div>
+                    {sfxCues.length > 0 ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {sfxCues.map((cue, idx) => (
+                          <div
+                            key={`${m.sceneId}-${cue.beatId}-${idx}`}
+                            className="px-3 py-2 rounded border border-slate-200 bg-slate-50/70 space-y-0.5 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                                <span className="font-semibold text-slate-900">
+                                  {cue.beatId}
+                                  {cue.imageId ? ` / ${cue.imageId}` : ''}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[#1D4ED8] text-[10px]">
+                                  {cue.trigger}
+                                </span>
+                              </div>
+                              <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                                {cue.levelDb}
+                              </span>
+                            </div>
+                            <div className="text-slate-800">
+                              <strong>{cue.soundName}</strong>
+                              {cue.ytAudioLibKeyword ? (
+                                <span className="text-slate-500">
+                                  {' '}
+                                  · search: <span className="font-mono">{cue.ytAudioLibKeyword}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                            {cue.timingNote && (
+                              <div className="text-slate-600">{cue.timingNote}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500">
+                        {m.sfxHint || 'None — keep static Ken Burns clean.'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

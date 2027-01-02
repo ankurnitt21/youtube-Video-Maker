@@ -1062,7 +1062,7 @@ app.post('/api/studio/animation', async (req: Request, res: Response) => {
 app.post('/api/studio/music', async (req: Request, res: Response) => {
   if (!assertApiKey(res)) return;
   try {
-    const { episode, stage02, stage03 } = req.body ?? {};
+    const { episode, stage02, stage03, animationPlan } = req.body ?? {};
     const scenes = Array.isArray(stage02?.scenes) ? stage02.scenes : [];
     if (scenes.length === 0) {
       res.status(400).json({ error: 'Generate Stage 02 script scenes first.' });
@@ -1099,12 +1099,29 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
           .join(', ')
       : '';
 
+    const animatedClips = Array.isArray(animationPlan?.clips)
+      ? animationPlan.clips
+          .filter((c: Record<string, unknown>) => c && c.enabled !== false)
+          .map((c: Record<string, unknown>) => ({
+            imageId: String(c.imageId || ''),
+            sceneId: String(c.sceneId || ''),
+            beatId: String(c.beatId || ''),
+            shotTitle: String(c.shotTitle || ''),
+            subjectMotion: String(c.subjectMotion || ''),
+            cameraMovement: String(c.cameraMovement || ''),
+          }))
+      : [];
+
     const { systemInstruction, userPrompt: prompt } = await loadStagePrompt(
       'stage_04_production/step_02_music_and_ducking.md',
       {
         EPISODE_TITLE: String(episode?.title || ''),
         EPISODE_PILLAR: String(episode?.pillar || ''),
         VISUAL_MIX_SUMMARY: musicHintsFromStage03 || 'Not generated yet',
+        ANIMATED_CLIPS_JSON:
+          animatedClips.length > 0
+            ? JSON.stringify(animatedClips, null, 2)
+            : '[] (No animated clips yet — treat all shots as static 2D Ken Burns and avoid unnecessary foley SFX.)',
         SCENE_DIGEST_JSON: JSON.stringify(sceneDigest, null, 2),
       }
     );
@@ -1113,6 +1130,7 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
       type: 'object',
       properties: {
         overallAudioStrategy: { type: 'string' },
+        targetExportLufs: { type: 'string' },
         duckingPreset: {
           type: 'object',
           properties: {
@@ -1138,21 +1156,73 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
               speakingDb: { type: 'string' },
               pauseDb: { type: 'string' },
               fadeSpec: { type: 'string' },
+              silenceWindow: { type: 'string' },
               reason: { type: 'string' },
               sfxHint: { type: 'string' },
+              youtubeAudioLibrary: {
+                type: 'object',
+                properties: {
+                  searchKeywords: { type: 'string' },
+                  genre: { type: 'string' },
+                  mood: { type: 'string' },
+                  instruments: { type: 'string' },
+                  licenseNote: { type: 'string' },
+                },
+                required: ['searchKeywords', 'genre', 'mood', 'instruments', 'licenseNote'],
+              },
+              sfxCues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    beatId: { type: 'string' },
+                    imageId: { type: 'string' },
+                    trigger: {
+                      type: 'string',
+                      enum: ['animated_action', 'scene_transition', 'data_reveal', 'silence_dip'],
+                    },
+                    soundName: { type: 'string' },
+                    ytAudioLibKeyword: { type: 'string' },
+                    levelDb: { type: 'string' },
+                    timingNote: { type: 'string' },
+                  },
+                  required: [
+                    'beatId',
+                    'imageId',
+                    'trigger',
+                    'soundName',
+                    'ytAudioLibKeyword',
+                    'levelDb',
+                    'timingNote',
+                  ],
+                },
+              },
             },
             required: [
-              'sceneId', 'sceneTitle', 'useMusic', 'moodLabel', 'trackSlot',
-              'musicPrompt', 'speakingDb', 'pauseDb', 'fadeSpec', 'reason', 'sfxHint',
+              'sceneId',
+              'sceneTitle',
+              'useMusic',
+              'moodLabel',
+              'trackSlot',
+              'musicPrompt',
+              'speakingDb',
+              'pauseDb',
+              'fadeSpec',
+              'silenceWindow',
+              'reason',
+              'sfxHint',
+              'youtubeAudioLibrary',
+              'sfxCues',
             ],
           },
         },
       },
-      required: ['overallAudioStrategy', 'duckingPreset', 'cues'],
+      required: ['overallAudioStrategy', 'targetExportLufs', 'duckingPreset', 'cues'],
     };
 
     const raw = await runStructuredJson<{
       overallAudioStrategy: string;
+      targetExportLufs?: string;
       duckingPreset: Record<string, unknown>;
       cues: Array<Record<string, unknown>>;
     }>({
@@ -1169,6 +1239,13 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
       if (id && !cueById.has(id)) cueById.set(id, c);
     }
 
+    const VALID_TRIGGERS = new Set([
+      'animated_action',
+      'scene_transition',
+      'data_reveal',
+      'silence_dip',
+    ]);
+
     const cleanCues = scenes.map((s: Record<string, unknown>) => {
       const sid = String(s.sceneId || '');
       const title = String(s.title || sid);
@@ -1176,18 +1253,69 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
       const rawUse = String(found?.useMusic || 'MINIMAL').toUpperCase();
       const useMusic: 'USE' | 'MINIMAL' | 'OFF' =
         rawUse === 'USE' || rawUse === 'OFF' ? rawUse : 'MINIMAL';
+
+      const rawYt = (found?.youtubeAudioLibrary || {}) as Record<string, unknown>;
+      const youtubeAudioLibrary =
+        useMusic === 'OFF'
+          ? undefined
+          : {
+              searchKeywords: String(rawYt.searchKeywords || ''),
+              genre: String(rawYt.genre || ''),
+              mood: String(rawYt.mood || ''),
+              instruments: String(rawYt.instruments || ''),
+              licenseNote: String(
+                rawYt.licenseNote ||
+                  'Filter "Attribution not required" (or add Creative Commons credit if required).'
+              ),
+            };
+
+      const rawSfxList = Array.isArray(found?.sfxCues) ? found.sfxCues : [];
+      const sfxCues = rawSfxList
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const trig = String(item.trigger || 'scene_transition');
+          const safeTrigger = VALID_TRIGGERS.has(trig) ? trig : 'scene_transition';
+          const imageId = String(item.imageId || '').trim();
+          return {
+            beatId: String(item.beatId || sid),
+            ...(imageId ? { imageId } : {}),
+            trigger: safeTrigger as
+              | 'animated_action'
+              | 'scene_transition'
+              | 'data_reveal'
+              | 'silence_dip',
+            soundName: String(item.soundName || ''),
+            ytAudioLibKeyword: String(item.ytAudioLibKeyword || ''),
+            levelDb: String(item.levelDb || '-20 dB'),
+            timingNote: String(item.timingNote || ''),
+          };
+        })
+        .filter((c) => c.soundName.length > 0);
+
+      const fallbackHint =
+        sfxCues.length > 0
+          ? sfxCues.map((c) => `${c.soundName} (${c.levelDb})`).join('; ')
+          : 'None';
+
       return {
         sceneId: sid,
         sceneTitle: title,
         useMusic,
-        moodLabel: String(found?.moodLabel || (useMusic === 'OFF' ? 'Silence (Voiceover Only)' : 'Subtle Underscore')),
+        moodLabel: String(
+          found?.moodLabel || (useMusic === 'OFF' ? 'Silence (Voiceover Only)' : 'Subtle Underscore')
+        ),
         trackSlot: String(found?.trackSlot || (useMusic === 'OFF' ? 'NONE' : 'Track A — Neutral Bed')),
         musicPrompt: useMusic === 'OFF' ? '' : String(found?.musicPrompt || ''),
         speakingDb: useMusic === 'OFF' ? 'Mute' : String(found?.speakingDb || '-28 dB'),
         pauseDb: useMusic === 'OFF' ? 'Mute' : String(found?.pauseDb || '-19 dB'),
-        fadeSpec: String(found?.fadeSpec || (useMusic === 'OFF' ? 'Fade out 0.8s' : 'Fade in 1.0s · Out 1.5s')),
+        fadeSpec: String(
+          found?.fadeSpec || (useMusic === 'OFF' ? 'Fade out 0.8s' : 'Crossfade 0.8s in · Out 1.0s')
+        ),
+        silenceWindow: String(found?.silenceWindow || '').trim(),
         reason: String(found?.reason || 'Auto-balanced for voiceover clarity and scene pacing.'),
-        sfxHint: String(found?.sfxHint || 'None'),
+        sfxHint: String(found?.sfxHint || fallbackHint),
+        ...(youtubeAudioLibrary ? { youtubeAudioLibrary } : {}),
+        sfxCues,
       };
     });
 
@@ -1196,6 +1324,7 @@ app.post('/api/studio/music', async (req: Request, res: Response) => {
       sourceScriptVersion: String(stage02?.scriptVersion || 'SCRIPT_v1.0_DRAFT'),
       sourceEngine: 'ai',
       overallAudioStrategy: String(raw.overallAudioStrategy || ''),
+      targetExportLufs: String(raw.targetExportLufs || '-14 LUFS integrated'),
       duckingPreset: {
         speakingTargetDb: String(raw.duckingPreset?.speakingTargetDb || '-26 to -28 dB'),
         pauseTargetDb: String(raw.duckingPreset?.pauseTargetDb || '-16 to -19 dB'),
@@ -1605,6 +1734,255 @@ app.post('/api/studio/audit', async (req: Request, res: Response) => {
       lastAiAuditAt: new Date().toISOString(),
       aiAuditSummary: data.summary,
       aiFindings: data.findings,
+    });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// STAGE 06B: YouTube Upload & Compliance Assistant (Full Episode Package Audit)
+app.post('/api/studio/upload-compliance', async (req: Request, res: Response) => {
+  if (!assertApiKey(res)) return;
+  try {
+    const { episode, config } = req.body ?? {};
+    if (!episode?.stage01 || !episode?.stage02) {
+      res.status(400).json({
+        error: 'Stage 01 and Stage 02 are required to generate the Upload & Compliance Sheet.',
+      });
+      return;
+    }
+
+    const payload = {
+      episodeMeta: {
+        episodeNumber: episode.episodeNumber,
+        title: episode.title,
+        pillar: episode.pillar,
+        targetAudienceProblem: episode.targetAudienceProblem,
+        geography: episode.geography,
+        entityScope: episode.entityScope,
+        scriptVersion: episode.stage02?.scriptVersion,
+        isLocked: Boolean(episode.stage02?.isLocked),
+      },
+      config: {
+        channelName: config?.channelName,
+        ttsEngine: config?.ttsEngine,
+        audioFormat: config?.audioFormat,
+        enforceSurveyOfIndiaMaps: config?.enforceSurveyOfIndiaMaps,
+        enforcePublicSourceSheet: config?.enforcePublicSourceSheet,
+        enforceUnlisted24hCheck: config?.enforceUnlisted24hCheck,
+        enforceInauthenticContentRule: config?.enforceInauthenticContentRule,
+        allowAiSyntheticDisclosureReview: config?.allowAiSyntheticDisclosureReview,
+        enforceEverydayHinglish: config?.enforceEverydayHinglish,
+      },
+      stage01: {
+        releaseDecision: episode.stage01?.releaseDecision,
+        prohibitedClaims: episode.stage01?.prohibitedClaims || [],
+        claims: (episode.stage01?.claims || []).map((c: Record<string, unknown>) => ({
+          id: c.id,
+          type: c.type,
+          status: c.status,
+          proposition: c.proposition,
+          entityScope: c.entityScope,
+          periodDescribed: c.periodDescribed,
+          requiredQualification: c.requiredQualification,
+          sourceTitle: c.sourceTitle,
+          publisher: c.publisher,
+        })),
+        sourceRegister: episode.stage01?.sourceRegister || [],
+      },
+      stage02: {
+        recurringThread: episode.stage02?.recurringThread || '',
+        scenes: (episode.stage02?.scenes || []).map((s: Record<string, unknown>) => ({
+          sceneId: s.sceneId,
+          title: s.title,
+          storytellingMode: s.storytellingMode,
+          scopeLabel: s.scopeLabel,
+          transition: s.transition,
+          beats: Array.isArray(s.beats)
+            ? s.beats.map((b: Record<string, unknown>) => ({
+                beatId: b.beatId,
+                claimIds: b.claimIds || [],
+                narration: b.narration,
+                visualNeed: b.visualNeed,
+                graphicCallout: b.graphicCallout,
+              }))
+            : [],
+        })),
+      },
+      stage03: {
+        characters: (episode.stage03?.characters || []).map((c: Record<string, unknown>) => ({
+          id: c.id,
+          name: c.name,
+          role: c.role,
+          status: c.status,
+          usedInScenes: c.usedInScenes || [],
+        })),
+        imagePrompts: (episode.stage03?.imagePrompts || [])
+          .filter((p: Record<string, unknown>) => !p?.isReferenceOnly)
+          .map((p: Record<string, unknown>) => ({
+            imageId: p.imageId,
+            sceneId: p.sceneId,
+            beatId: p.beatId,
+            visualForm: p.visualForm,
+            settingContext: String(p.settingContext || '').slice(0, 180),
+            overlayNeed: String(p.overlayNeed || '').slice(0, 180),
+            copyReadyPrompt: String(p.copyReadyPrompt || '').slice(0, 220),
+          })),
+      },
+      animationPlan: {
+        targetPercent: episode.animationPlan?.targetPercent,
+        clips: (episode.animationPlan?.clips || [])
+          .filter((c: Record<string, unknown>) => c && c.enabled !== false)
+          .map((c: Record<string, unknown>) => ({
+            imageId: c.imageId,
+            sceneId: c.sceneId,
+            beatId: c.beatId,
+            shotTitle: c.shotTitle,
+            durationSec: c.durationSec,
+            subjectMotion: c.subjectMotion,
+          })),
+      },
+      musicPlan: {
+        sourceEngine: episode.musicPlan?.sourceEngine || 'none',
+        targetExportLufs: episode.musicPlan?.targetExportLufs || '-14 LUFS integrated',
+        cues: (episode.musicPlan?.cues || []).map((c: Record<string, unknown>) => ({
+          sceneId: c.sceneId,
+          useMusic: c.useMusic,
+          trackSlot: c.trackSlot,
+          moodLabel: c.moodLabel,
+          youtubeAudioLibrary: c.youtubeAudioLibrary || null,
+          sfxCues: c.sfxCues || [],
+          silenceWindow: c.silenceWindow || '',
+        })),
+      },
+      stage04: {
+        overlaysCount: Array.isArray(episode.stage04?.overlays) ? episode.stage04.overlays.length : 0,
+        rightsChecklist: episode.stage04?.rightsChecklist || [],
+      },
+      stage05: episode.stage05
+        ? {
+            titleOptions: episode.stage05.titleOptions || [],
+            thumbnailConcepts: (episode.stage05.thumbnailConcepts || []).map(
+              (t: Record<string, unknown>) => ({
+                id: t.id,
+                conceptName: t.conceptName,
+                editorAddedText: t.editorAddedText,
+                complementaryTitle: t.complementaryTitle,
+              })
+            ),
+            description: episode.stage05.description || '',
+            chapters: episode.stage05.chapters || [],
+            pinnedComment: episode.stage05.pinnedComment || '',
+            endScreenRecommendation: episode.stage05.endScreenRecommendation || '',
+            complianceNotes: episode.stage05.complianceNotes || '',
+          }
+        : null,
+    };
+
+    const { systemInstruction, userPrompt } = await loadStagePrompt(
+      'stage_06_audit/step_02_upload_compliance.md',
+      {
+        EPISODE_COMPLIANCE_PAYLOAD_JSON: JSON.stringify(payload, null, 2),
+      }
+    );
+
+    const schema = {
+      type: 'object',
+      properties: {
+        overallStatus: { type: 'string', enum: ['READY', 'ACTION_REQUIRED', 'HIGH_RISK'] },
+        summary: { type: 'string' },
+        studioSettings: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              setting: { type: 'string' },
+              recommendedValue: { type: 'string' },
+              reason: { type: 'string' },
+            },
+            required: ['setting', 'recommendedValue', 'reason'],
+          },
+        },
+        actions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              category: { type: 'string' },
+              whereToAct: {
+                type: 'string',
+                enum: [
+                  'youtube_studio',
+                  'description',
+                  'pinned_comment',
+                  'davinci_edit',
+                  'backup_folder',
+                ],
+              },
+              status: { type: 'string', enum: ['action_required', 'recommended', 'safe'] },
+              item: { type: 'string' },
+              exactReference: { type: 'string' },
+              instruction: { type: 'string' },
+              copyText: { type: 'string' },
+            },
+            required: [
+              'category',
+              'whereToAct',
+              'status',
+              'item',
+              'exactReference',
+              'instruction',
+            ],
+          },
+        },
+        copyReadyDisclosureBlock: { type: 'string' },
+        backupChecklist: { type: 'array', items: { type: 'string' } },
+      },
+      required: [
+        'overallStatus',
+        'summary',
+        'studioSettings',
+        'actions',
+        'copyReadyDisclosureBlock',
+        'backupChecklist',
+      ],
+    };
+
+    const data = await runStructuredJson<{
+      overallStatus: 'READY' | 'ACTION_REQUIRED' | 'HIGH_RISK';
+      summary: string;
+      studioSettings: Array<{ setting: string; recommendedValue: string; reason: string }>;
+      actions: Array<Record<string, unknown>>;
+      copyReadyDisclosureBlock: string;
+      backupChecklist: string[];
+    }>({
+      systemInstruction,
+      input: userPrompt,
+      schema,
+      thinkingLevel: 'medium',
+    });
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      overallStatus: data.overallStatus,
+      summary: String(data.summary || ''),
+      studioSettings: Array.isArray(data.studioSettings) ? data.studioSettings : [],
+      actions: Array.isArray(data.actions)
+        ? data.actions.map((a) => ({
+            category: String(a.category || ''),
+            whereToAct: String(a.whereToAct || 'youtube_studio'),
+            status: String(a.status || 'recommended'),
+            item: String(a.item || ''),
+            exactReference: String(a.exactReference || ''),
+            instruction: String(a.instruction || ''),
+            ...(a.copyText ? { copyText: String(a.copyText) } : {}),
+          }))
+        : [],
+      copyReadyDisclosureBlock: String(data.copyReadyDisclosureBlock || ''),
+      backupChecklist: Array.isArray(data.backupChecklist)
+        ? data.backupChecklist.map((s) => String(s))
+        : [],
     });
   } catch (err) {
     const formatted = formatError(err);

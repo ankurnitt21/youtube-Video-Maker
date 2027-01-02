@@ -429,6 +429,24 @@ export interface SceneAudioDelivery {
   pronunciationNotes: string;
 }
 
+export interface SfxCueItem {
+  beatId: string;
+  imageId?: string;
+  trigger: 'animated_action' | 'scene_transition' | 'data_reveal' | 'silence_dip';
+  soundName: string;
+  ytAudioLibKeyword: string;
+  levelDb: string;
+  timingNote: string;
+}
+
+export interface YoutubeAudioLibFilter {
+  searchKeywords: string;
+  genre: string;
+  mood: string;
+  instruments: string;
+  licenseNote: string;
+}
+
 export interface SceneMusicCue {
   sceneId: string;
   sceneTitle: string;
@@ -441,6 +459,9 @@ export interface SceneMusicCue {
   fadeSpec: string;
   reason: string;
   sfxHint: string;
+  youtubeAudioLibrary?: YoutubeAudioLibFilter;
+  sfxCues?: SfxCueItem[];
+  silenceWindow?: string;
 }
 
 export interface MusicPlanData {
@@ -448,6 +469,7 @@ export interface MusicPlanData {
   sourceScriptVersion: string;
   sourceEngine: 'ai' | 'auto-estimate';
   overallAudioStrategy: string;
+  targetExportLufs?: string;
   duckingPreset: {
     speakingTargetDb: string;
     pauseTargetDb: string;
@@ -539,10 +561,40 @@ export interface AiAuditFinding {
   targetStage?: StudioView;
 }
 
+export interface UploadComplianceAction {
+  category: string;
+  whereToAct:
+    | 'youtube_studio'
+    | 'description'
+    | 'pinned_comment'
+    | 'davinci_edit'
+    | 'backup_folder';
+  status: 'action_required' | 'recommended' | 'safe';
+  item: string;
+  exactReference: string;
+  instruction: string;
+  copyText?: string;
+}
+
+export interface UploadComplianceReport {
+  generatedAt: string;
+  overallStatus: 'READY' | 'ACTION_REQUIRED' | 'HIGH_RISK';
+  summary: string;
+  studioSettings: Array<{
+    setting: string;
+    recommendedValue: string;
+    reason: string;
+  }>;
+  actions: UploadComplianceAction[];
+  copyReadyDisclosureBlock: string;
+  backupChecklist: string[];
+}
+
 export interface Stage06Data {
   lastAiAuditAt?: string;
   aiAuditSummary?: string;
   aiFindings: AiAuditFinding[];
+  uploadCompliance?: UploadComplianceReport;
 }
 
 export interface GeneratedAssetItem {

@@ -16,6 +16,7 @@ import type {
   Stage06Data,
   StudioView,
   StudioWorkspace,
+  UploadComplianceReport,
 } from './types/studio';
 import { createNewEpisode, DEFAULT_WORKSPACE } from './lib/defaults';
 import { loadWorkspace, normalizeWorkspace, saveWorkspace } from './lib/storage';
@@ -607,6 +608,7 @@ export default function App() {
         episode: activeEpisode,
         stage02: activeEpisode.stage02,
         stage03: activeEpisode.stage03,
+        animationPlan: activeEpisode.animationPlan,
       });
       updateActiveEpisode({ musicPlan });
       notify(`AI Music & Auto-dB plan ready (${musicPlan.cues.length} scenes)`);
@@ -671,10 +673,44 @@ export default function App() {
         config: workspace.config,
         deterministicSummary: det.checks.filter((c) => c.method === 'programmatic'),
       });
-      updateActiveEpisode({ stage06 });
+      updateActiveEpisode({
+        stage06: {
+          ...stage06,
+          uploadCompliance: activeEpisode.stage06?.uploadCompliance,
+        },
+      });
       notify('Independent AI editorial review completed');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'AI audit failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runUploadCompliance = async () => {
+    if (!activeEpisode?.stage01 || !activeEpisode?.stage02) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const uploadCompliance = await postJson<UploadComplianceReport>(
+        '/api/studio/upload-compliance',
+        {
+          episode: activeEpisode,
+          config: workspace.config,
+        }
+      );
+      const existing = activeEpisode.stage06 || { aiFindings: [] };
+      updateActiveEpisode({
+        stage06: {
+          ...existing,
+          uploadCompliance,
+        },
+      });
+      notify(`Upload & Compliance Sheet ready (${uploadCompliance.overallStatus})`);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Upload & Compliance check failed.'
+      );
     } finally {
       setIsBusy(false);
     }
@@ -892,6 +928,7 @@ export default function App() {
               config={workspace.config}
               isBusy={isBusy}
               onRunAiAudit={() => void runAiAudit()}
+              onRunUploadCompliance={() => void runUploadCompliance()}
               onExportMarkdown={handleExportActiveEpisodeMd}
               onJumpToStage={setActiveView}
             />
