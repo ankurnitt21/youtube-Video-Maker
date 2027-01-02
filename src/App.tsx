@@ -7,6 +7,7 @@ import type {
   GeneratedAssetItem,
   MusicPlanData,
   Pillar,
+  QualityGateReport,
   Stage01Data,
   Stage02Data,
   Stage03Data,
@@ -424,16 +425,57 @@ export default function App() {
     setErrorBanner('');
     setIsBusy(true);
     try {
-      const stage02 = await postJson<Stage02Data>('/api/studio/script', {
+      const draft = await postJson<Stage02Data>('/api/studio/script', {
         episode: activeEpisode,
         config: workspace.config,
         stage01: activeEpisode.stage01,
       });
-      updateActiveEpisode({ stage02 });
+      // Save draft immediately so a quality gate error never loses the generated script
+      updateActiveEpisode({ stage02: draft });
       setActiveView('stage02');
-      notify(`Stage 02 draft generated (${stage02.scenes.length} scenes)`);
+
+      const { stage02, quality } = await postJson<{
+        stage02: Stage02Data;
+        quality: QualityGateReport;
+      }>('/api/studio/script-quality', {
+        stage01: activeEpisode.stage01,
+        stage02: draft,
+        config: workspace.config,
+      });
+      updateActiveEpisode({ stage02 });
+      notify(
+        quality.needsReview
+          ? `Stage 02 ready — Quality Gate flagged ${quality.blockers} blocker(s), ${quality.minors} minor(s)`
+          : `Stage 02 ready — Quality Gate passed (${stage02.scenes.length} scenes)`
+      );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Stage 02 failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const runQualityGate = async () => {
+    if (!activeEpisode?.stage01 || !activeEpisode?.stage02) return;
+    setErrorBanner('');
+    setIsBusy(true);
+    try {
+      const { stage02, quality } = await postJson<{
+        stage02: Stage02Data;
+        quality: QualityGateReport;
+      }>('/api/studio/script-quality', {
+        stage01: activeEpisode.stage01,
+        stage02: activeEpisode.stage02,
+        config: workspace.config,
+      });
+      updateActiveEpisode({ stage02 });
+      notify(
+        quality.needsReview
+          ? `Quality Gate: Needs Review (${quality.blockers} blocker, ${quality.minors} minor)`
+          : `Quality Gate: Passed (${quality.rounds} fix round${quality.rounds === 1 ? '' : 's'})`
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Quality gate failed.');
     } finally {
       setIsBusy(false);
     }
@@ -777,6 +819,7 @@ export default function App() {
               isBusy={isBusy}
               onRunStage02={() => void runStage02()}
               onRunRetentionPass={(feedback) => void runRetentionPass(feedback)}
+              onRunQualityGate={() => void runQualityGate()}
               onUpdateStage02={(stage02) => updateActiveEpisode({ stage02 })}
               onGoStage03={() => setActiveView('stage03')}
             />

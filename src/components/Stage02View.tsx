@@ -1,4 +1,4 @@
-import { ArrowRight, Lock, RefreshCw, Unlock } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Lock, RefreshCw, ShieldCheck, Unlock } from 'lucide-react';
 import { useState } from 'react';
 import type { ChannelConfig, Episode, Stage02Data } from '../types/studio';
 import { computeRuntimeSummary, countSpokenWords, formatDuration, incrementScriptVersion } from '../lib/engines';
@@ -10,6 +10,7 @@ interface Stage02ViewProps {
   isBusy: boolean;
   onRunStage02: () => void;
   onRunRetentionPass: (customFeedback: string) => void;
+  onRunQualityGate: () => void;
   onUpdateStage02: (next: Stage02Data) => void;
   onGoStage03: () => void;
 }
@@ -20,6 +21,7 @@ export function Stage02View({
   isBusy,
   onRunStage02,
   onRunRetentionPass,
+  onRunQualityGate,
   onUpdateStage02,
   onGoStage03,
 }: Stage02ViewProps) {
@@ -150,6 +152,15 @@ export function Stage02View({
           </button>
           <button
             type="button"
+            disabled={!episode.stage01 || isBusy}
+            onClick={onRunQualityGate}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1] whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{isBusy ? 'Checking...' : 'Run Quality Gate'}</span>
+          </button>
+          <button
+            type="button"
             disabled={isBusy}
             onClick={onRunStage02}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer disabled:opacity-50"
@@ -221,6 +232,111 @@ export function Stage02View({
               <li key={i}>{note}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* Script Quality Gate Report */}
+      {data.qualityReport && (
+        <div
+          className={`bg-white border rounded-md overflow-hidden ${
+            data.qualityReport.needsReview ? 'border-[#FECACA]' : 'border-[#99F6E4]'
+          }`}
+        >
+          <div
+            className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+              data.qualityReport.needsReview
+                ? 'bg-[#FEF2F2] border-[#FECACA]'
+                : 'bg-[#F0FDFA] border-[#99F6E4]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              {data.qualityReport.needsReview ? (
+                <AlertTriangle className="w-4 h-4 text-[#991B1B] shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+              )}
+              <span className="text-sm font-semibold text-slate-900">Quality Gate Report</span>
+              <span
+                className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                  data.qualityReport.needsReview
+                    ? 'bg-white border-[#FCA5A5] text-[#991B1B]'
+                    : 'bg-white border-[#5EEAD4] text-[#0F766E]'
+                }`}
+              >
+                {data.qualityReport.needsReview ? 'Needs Review' : 'Pass'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-700">
+              <span>Rounds: {data.qualityReport.rounds}</span>
+              <span className="text-slate-300">·</span>
+              <span className={data.qualityReport.blockers > 0 ? 'text-[#991B1B] font-semibold' : 'text-slate-700'}>
+                Blockers: {data.qualityReport.blockers}
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className={data.qualityReport.minors > 2 ? 'text-[#B45309] font-semibold' : 'text-slate-700'}>
+                Minors: {data.qualityReport.minors}
+              </span>
+              {data.qualityReport.checkedAt && (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-500">
+                    {new Date(data.qualityReport.checkedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {data.qualityReport.failed.length === 0 ? (
+            <div className="px-5 py-4 text-xs text-[#115E59]">
+              All 4 blocker checks and 10 minor checks passed with zero issues. Review the script below and lock it when ready for Stage 03.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                    <th className="py-2 px-4 whitespace-nowrap">Check</th>
+                    <th className="py-2 px-4 whitespace-nowrap">Severity</th>
+                    <th className="py-2 px-4 whitespace-nowrap">Beat</th>
+                    <th className="py-2 px-4">Quote</th>
+                    <th className="py-2 px-4">Fix</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.qualityReport.failed.map((item, idx) => (
+                    <tr key={`${item.check}-${item.beatId}-${idx}`} className="align-top">
+                      <td className="py-2.5 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                        {item.check}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[11px] font-semibold rounded ${
+                            item.severity === 'blocker'
+                              ? 'bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA]'
+                              : 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                          }`}
+                        >
+                          {item.severity === 'blocker' ? 'Blocker' : 'Minor'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                        {item.beatId || '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-700 max-w-xs">
+                        {item.quote ? <span className="italic">&ldquo;{item.quote}&rdquo;</span> : '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-800 max-w-md">{item.fix || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

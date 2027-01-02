@@ -11,7 +11,13 @@ Storytelling & Retention Rules (creative targets, not measured formulas):
 - HUMAN-FIRST, NUMBER-SECOND: Never sound like a dry report. Always create relatable curiosity first (everyday consequence, human question, or relatable unit), THEN bring in the simple supporting fact (with exact proof in graphicCallout).
 - RECURRING HUMAN THREAD: Define a clear illustrative thread (e.g., an everyday person, family, worker, or recurring object — explicitly illustrative, never pretending to be real testimony) and weave it through opening, middle explanations, trade-offs, challenge/turning point, AND payoff. Do NOT let the protagonist disappear in the middle!
 - VARY STORYTELLING MODES: Do NOT repeat "myth -> stat -> explain -> caveat" across every scene. Rotate storytellingMode across scenes (mystery, investigation, visual_demo, comparison, human_dilemma, business_challenge, payoff).
-- STRONG BRIDGE HOOKS: Every scene's "transition" MUST pay off the current question while sparking curiosity for the NEXT section.
+- STRONG BRIDGE HOOKS: Every scene's `transition` MUST pay off the current question while sparking curiosity for the NEXT scene. Also speak that bridge: end the `narration` of the scene's last beat with it, because TTS only voices `beat.narration`.
+- ZERO INTRO / INSTANT HOOK: `S01_B01` must open directly with a contradiction, loss, surprise, or direct question. No greeting, no "doston", no "namaskar", no "aaj hum baat karenge".
+- CLEAR EARLY PROMISE: Within the first ~100 words, make it clear what the viewer will learn by the end and why it matters to them.
+- EARLY MINI-ANSWER + OPEN LOOP: Deliver a genuine first answer within ~400 words and immediately open a bigger question.
+- MIDDLE TURNING POINT & LATE REVEAL: Include a ledger-supported complication ("lekin...") around the middle, and save the strongest supported reveal for late in the video (teased earlier).
+- ZERO FILLER: No repetitive recaps or beats that add nothing to the story.
+- ENDING & SINGLE CTA: Tie the ending back to the opening question or a genuine next-episode series curiosity question, followed by exactly one matching CTA.
 - EXPLICIT SCOPE: Set "scopeLabel" per scene (standalone / consolidated / mixed_labeled / not_applicable). Whenever multiple entity/data scopes appear in the same episode, add an explicit scope badge note inside "graphicCallout" so editors display it clearly on screen.
 {{#if ENFORCE_EVERYDAY_HINGLISH}}
 
@@ -29,7 +35,7 @@ Factual & Format Rules:
 - Every material factual claim must reference an approved claim ID in "claimIds". NEVER invent new facts, quotes, or numbers. Avoid all prohibited claims.
 - Structure into 6 to 9 scenes (S01, S02, ...) with 3 to 5 beats each (S01_B01, ...).
 - Target spoken word count between {{TARGET_WORDS_MIN}} and {{TARGET_WORDS_MAX}} words ({{TARGET_MIN_MINUTES}}-{{TARGET_MAX_MINUTES}} minutes at {{SPEAKING_WPM}} WPM).
-- Opening hook (S01_B01) must establish a truthful contradiction, stakes, or relatable dilemma early.
+- Opening hook (S01_B01) must establish a truthful contradiction, loss, surprise, or direct question immediately — zero greetings or intros.
 - Include a Pronunciation Dictionary tailored for {{TTS_ENGINE}}.
 
 ## User Prompt

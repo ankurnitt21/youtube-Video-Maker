@@ -268,6 +268,23 @@ export interface PronunciationEntry {
   notes: string;
 }
 
+export interface QualityGateFailure {
+  check: string;
+  severity: 'blocker' | 'minor';
+  beatId: string;
+  quote: string;
+  fix: string;
+}
+
+export interface QualityGateReport {
+  checkedAt: string;
+  rounds: number;
+  needsReview: boolean;
+  blockers: number;
+  minors: number;
+  failed: QualityGateFailure[];
+}
+
 export interface Stage02Data {
   generatedAt: string;
   scriptVersion: string;
@@ -275,6 +292,7 @@ export interface Stage02Data {
   lockedAt?: string;
   recurringThread?: string;
   retentionPassNotes?: string[];
+  qualityReport?: QualityGateReport;
   storyEngine: {
     centralQuestion: string;
     viewerPromise: string;

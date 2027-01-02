@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import JSZip from 'jszip';
 import { loadStagePrompt, loadTemplatePrompt } from './promptLoader.ts';
+import { runQualityGate } from './qualityGate.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL = 'gemini-helium';
@@ -633,6 +634,28 @@ app.post('/api/studio/script-polish', async (req: Request, res: Response) => {
         ...(Array.isArray(stage02.changeLog) ? stage02.changeLog : []),
       ],
     });
+  } catch (err) {
+    const formatted = formatError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// STAGE 02C: Script Quality Gate (Evaluator-Optimizer loop, max 2 fix rounds)
+app.post('/api/studio/script-quality', async (req: Request, res: Response) => {
+  if (!assertApiKey(res)) return;
+  try {
+    const { stage01, stage02, config } = req.body ?? {};
+    if (!Array.isArray(stage01?.claims)) {
+      res.status(400).json({ error: 'Stage 01 claims are required before running the script quality gate.' });
+      return;
+    }
+    if (!Array.isArray(stage02?.scenes) || stage02.scenes.length === 0) {
+      res.status(400).json({ error: 'Stage 02 scenes are required before running the script quality gate.' });
+      return;
+    }
+
+    const result = await runQualityGate(runStructuredJson, stage01, stage02, config);
+    res.json(result);
   } catch (err) {
     const formatted = formatError(err);
     res.status(formatted.status).json({ error: formatted.message });
